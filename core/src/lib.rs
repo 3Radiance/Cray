@@ -12,5 +12,5 @@ pub use chain::{Chain, Entry};
 pub use config::{AppConfig, LayerSpec, TimeoutRef};
 pub use cx::{Cx, Key, key};
 pub use dial::Dialer;
-pub use engine::Engine;
+pub use engine::{Engine, TAG, build_chains};
 pub use registry::Registry;

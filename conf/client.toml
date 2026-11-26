@@ -1,27 +1,30 @@
-[[inbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
 type = "tcp"
 addr = "127.0.0.1:10810"
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "http-proxy"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "tcp"
 addr = "127.0.0.1:10811"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "tls"
 sni = "idk.com"
 tls_path = "./tls.toml"
-http2_path = "./http2.toml" 
+http2_path = "./http2.toml"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "http2"
 path = "/tun"
 host = "idk.com"
 method = "POST"
 config = "./http2.toml"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "vless"
 uuid = "11111111-1111-4111-8111-111111111111"

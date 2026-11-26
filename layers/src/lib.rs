@@ -24,6 +24,7 @@ where
 }
 
 pub mod crypto;
+pub mod dispatch;
 pub mod fingerprint;
 pub mod profiles;
 pub mod protocol;

@@ -2,18 +2,21 @@ use crate::api::{BoxFuture, BuildCx, ConnectRequest, Input, Output, Port, Side};
 use crate::chain::{
     Chain, Entry, build_entries, check_links, check_requires, feeds_stream, last_stream_giver,
 };
-use crate::config::AppConfig;
+use crate::config::{AppConfig, Chain as ChainConf};
 use crate::cx::{Cx, Key, key};
 use crate::dial::Dialer;
 use crate::log_tag;
 use crate::registry::Registry;
 use anyhow::{Result, anyhow, bail, ensure};
+use dashmap::DashMap;
 use std::{
     collections::HashSet,
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
+
+pub static TAG: LazyLock<DashMap<String, Arc<Engine>>> = LazyLock::new(DashMap::new);
 
 pub struct Engine {
     head: Arc<Chain>,
@@ -49,8 +52,40 @@ fn split_protocols(entries: &mut Vec<Entry>, label: &str) -> Result<Vec<Entry>> 
     Ok(protos)
 }
 
+pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
+    let main = cfg
+        .chains
+        .iter()
+        .find(|x| x.name.eq_ignore_ascii_case("main"))
+        .ok_or_else(|| anyhow!("no chain named 'main'"))?;
+
+    if main.tag.is_some() {
+        bail!("Main chain dont need tag remove this")
+    }
+
+    TAG.clear();
+
+    for chain in &cfg.chains {
+        if chain.name.eq_ignore_ascii_case("main") {
+            continue;
+        }
+        if let Some(tag) = &chain.tag {
+            let key = tag.to_lowercase();
+            if TAG.contains_key(&key) {
+                bail!("duplicate tag '{tag}'");
+            }
+            let eng = Engine::build(chain, reg)?;
+            TAG.insert(key, Arc::new(eng));
+        } else {
+            bail!("Chain: {}, need tag", chain.name)
+        }
+    }
+
+    Ok(Arc::new(Engine::build(main, reg)?))
+}
+
 impl Engine {
-    pub fn build(cfg: &AppConfig, reg: &Registry) -> Result<Engine> {
+    pub fn build(cfg: &ChainConf, reg: &Registry) -> Result<Engine> {
         let bcx = |side| BuildCx { side };
         let mut head = build_entries(&cfg.inbound.layers, &bcx(Side::Inbound), reg, cfg)?;
         let mut dial = build_entries(&cfg.outbound.layers, &bcx(Side::Outbound), reg, cfg)?;
@@ -130,8 +165,8 @@ impl Engine {
         })
     }
 
-    pub async fn run(self) -> Result<()> {
-        drive(Arc::new(self), 0, Input::None, Cx::default()).await
+    pub async fn run(self: Arc<Self>) -> Result<()> {
+        drive(self, 0, Input::None, Cx::default()).await
     }
 }
 

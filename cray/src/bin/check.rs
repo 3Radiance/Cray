@@ -1,5 +1,5 @@
 use clap::Parser;
-use cray_core::{AppConfig, Engine, Registry};
+use cray_core::{AppConfig, Registry, build_chains};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -11,7 +11,7 @@ struct Args {
 
 fn check(path: &str, reg: &Registry) -> anyhow::Result<()> {
     let cfg = AppConfig::load(path)?;
-    Engine::build(&cfg, reg)?;
+    build_chains(&cfg, reg)?;
     Ok(())
 }
 

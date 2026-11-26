@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use clap::Parser;
-use cray_core::{AppConfig, Engine, Registry};
+use cray_core::{AppConfig, Registry, build_chains};
 
 #[derive(Parser)]
 struct Args {
@@ -25,7 +25,7 @@ async fn main() -> Result<()> {
     cray_layers::register(&mut reg);
 
     let built = AppConfig::load(&args.config).and_then(|cfg| {
-        Engine::build(&cfg, &reg)
+        build_chains(&cfg, &reg)
             .context("build chain")
             .map(|engine| (cfg, engine))
     });
@@ -33,13 +33,27 @@ async fn main() -> Result<()> {
     if args.check {
         return match built {
             Ok((cfg, _)) => {
-                println!(
-                    "{}: ok ({} inbound layers, {} outbound layers)",
-                    args.config,
-                    cfg.inbound.layers.len(),
-                    cfg.outbound.layers.len()
-                );
-                Ok(())
+                let main = cfg
+                    .chains
+                    .iter()
+                    .find(|c| c.name.eq_ignore_ascii_case("main"));
+                match main {
+                    Some(m) => {
+                        println!(
+                            "{}: ok (chain '{}': {} inbound layers, {} outbound layers, {} chains total)",
+                            args.config,
+                            m.name,
+                            m.inbound.layers.len(),
+                            m.outbound.layers.len(),
+                            cfg.chains.len()
+                        );
+                        Ok(())
+                    }
+                    None => {
+                        eprintln!("{}: no chain named 'main'", args.config);
+                        std::process::exit(1);
+                    }
+                }
             }
             Err(e) => {
                 eprintln!("{}: {e:#}", args.config);

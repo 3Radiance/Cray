@@ -216,18 +216,31 @@ fn reg() -> Registry {
     r
 }
 
+fn build_one(toml: &str, reg: &Registry) -> Engine {
+    let cfg = AppConfig::parse(toml).unwrap();
+    Engine::build(cfg.main_chain().unwrap(), reg)
+        .map_err(|e| e.to_string())
+        .unwrap()
+}
+
 fn build_err(toml: &str) -> String {
-    match Engine::build(&AppConfig::parse(toml).unwrap(), &reg()) {
-        Ok(_) => panic!("expected a build error"),
+    let reg = reg();
+    match AppConfig::parse(toml) {
+        Ok(cfg) => match cfg
+            .main_chain()
+            .map_err(|e| e.to_string())
+            .and_then(|m| Engine::build(m, &reg).map_err(|e| e.to_string()))
+        {
+            Ok(_) => panic!("expected a build error"),
+            Err(e) => format!("{e:#}"),
+        },
         Err(e) => format!("{e:#}"),
     }
 }
 
 async fn run(toml: &str) {
-    let engine = Engine::build(&AppConfig::parse(toml).unwrap(), &reg())
-        .map_err(|e| e.to_string())
-        .unwrap();
-    engine.run().await.unwrap();
+    let engine = build_one(toml, &reg());
+    Arc::new(engine).run().await.unwrap();
 }
 
 /// Connections are driven in a spawned task, so run() may return before the

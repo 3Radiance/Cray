@@ -1,5 +1,5 @@
 use crate::api::{BuildCx, Layer, Port, Ports};
-use crate::config::{AppConfig, LayerSpec};
+use crate::config::{Chain as ChainConf, LayerSpec};
 use crate::cx::Key;
 use crate::registry::Registry;
 use anyhow::{Result, anyhow, bail, ensure};
@@ -19,7 +19,7 @@ pub(crate) fn build_entries(
     specs: &[LayerSpec],
     bcx: &BuildCx,
     reg: &Registry,
-    cfg: &AppConfig,
+    cfg: &ChainConf,
 ) -> Result<Vec<Entry>> {
     specs
         .iter()

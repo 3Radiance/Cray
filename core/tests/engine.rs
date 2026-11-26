@@ -1,7 +1,7 @@
 use anyhow::Result;
 use cray_core::*;
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
@@ -235,6 +235,27 @@ async fn wait_init(tag: &str, want: &str) {
     );
 }
 
+fn build_one(toml: &str, reg: &Registry) -> Engine {
+    let cfg = AppConfig::parse(toml).unwrap();
+    Engine::build(cfg.main_chain().unwrap(), reg)
+        .map_err(|e| e.to_string())
+        .unwrap()
+}
+
+fn build_one_err(toml: &str, reg: &Registry) -> String {
+    match AppConfig::parse(toml) {
+        Ok(cfg) => match cfg
+            .main_chain()
+            .map_err(|e| e.to_string())
+            .and_then(|m| Engine::build(m, reg).map_err(|e| e.to_string()))
+        {
+            Ok(_) => panic!("expected a build error"),
+            Err(e) => format!("{e:#}"),
+        },
+        Err(e) => format!("{e:#}"),
+    }
+}
+
 #[tokio::test]
 async fn init_layers_run_first_and_pass_input_through() {
     let toml = r#"
@@ -251,10 +272,8 @@ type = "initterm"
 [[outbound.layers]]
 type = "fakedial"
 "#;
-    let engine = Engine::build(&AppConfig::parse(toml).unwrap(), &reg())
-        .map_err(|e| e.to_string())
-        .unwrap();
-    engine.run().await.unwrap();
+    let engine = build_one(toml, &reg());
+    Arc::new(engine).run().await.unwrap();
     // both inits ran (in config order) before anything else touched the flow;
     // the terminal sees the stream because Skip passed it through both inits.
     // only the last init's stamp survives in the cx, so the terminal logs a2.
@@ -275,10 +294,8 @@ type = "initterm"
 [[outbound.layers]]
 type = "fakedial"
 "#;
-    let engine = Engine::build(&AppConfig::parse(toml).unwrap(), &reg())
-        .map_err(|e| e.to_string())
-        .unwrap();
-    engine.run().await.unwrap();
+    let engine = build_one(toml, &reg());
+    Arc::new(engine).run().await.unwrap();
     // init received the stream mid-chain and Skip'd it intact to the terminal
     wait_init("b", "init|hello").await;
 }
@@ -298,10 +315,8 @@ type = "initterm"
 [[outbound.layers]]
 type = "fakedial"
 "#;
-    let engine = Engine::build(&AppConfig::parse(toml).unwrap(), &reg())
-        .map_err(|e| e.to_string())
-        .unwrap();
-    engine.run().await.unwrap();
+    let engine = build_one(toml, &reg());
+    Arc::new(engine).run().await.unwrap();
     // init logged first, then the reader saw the stamp the init put in the cx
     wait_init("c", "init|seen|hello").await;
 }
@@ -319,13 +334,8 @@ type = "initterm"
 [[outbound.layers]]
 type = "fakedial"
 "#;
-    match Engine::build(&AppConfig::parse(toml).unwrap(), &reg()) {
-        Ok(_) => panic!("expected a build error"),
-        Err(e) => {
-            let e = format!("{e:#}");
-            assert!(e.contains("requires") && e.contains("Stamp"), "{e}");
-        }
-    }
+    let e = build_one_err(toml, &reg());
+    assert!(e.contains("requires") && e.contains("Stamp"), "{e}");
 }
 
 const GOOD: &str = r#"
@@ -341,10 +351,8 @@ type = "dst"
 
 #[tokio::test]
 async fn runs_chain_and_dials() {
-    let engine = Engine::build(&AppConfig::parse(GOOD).unwrap(), &reg())
-        .map_err(|e| e.to_string())
-        .unwrap();
-    engine.run().await.unwrap();
+    let engine = build_one(GOOD, &reg());
+    Arc::new(engine).run().await.unwrap();
 
     for _ in 0..100 {
         if OUT.lock().unwrap().as_slice() == b"helloexample.com" {
@@ -359,10 +367,7 @@ async fn runs_chain_and_dials() {
 }
 
 fn build_err(toml: &str) -> String {
-    match Engine::build(&AppConfig::parse(toml).unwrap(), &reg()) {
-        Ok(_) => panic!("expected a build error"),
-        Err(e) => format!("{e:#}"),
-    }
+    build_one_err(toml, &reg())
 }
 
 #[test]
@@ -423,14 +428,9 @@ fn missing_requires_is_rejected() {
     let mut r = reg();
     r.add("needy", |_, _| b(Needy));
     let toml = GOOD.replace("type = \"wrap\"", "type = \"needy\"");
-    match Engine::build(&AppConfig::parse(&toml).unwrap(), &r) {
-        Ok(_) => panic!("expected a build error"),
-        Err(e) => {
-            let e = format!("{e:#}");
-            assert!(
-                e.contains("requires") && e.contains("ConnectRequest"),
-                "{e}"
-            );
-        }
-    }
+    let e = build_one_err(&toml, &r);
+    assert!(
+        e.contains("requires") && e.contains("ConnectRequest"),
+        "{e}"
+    );
 }

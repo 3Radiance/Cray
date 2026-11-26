@@ -24,11 +24,19 @@ pub struct ChainConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct AppConfig {
+pub struct Chain {
+    pub name: String,
     pub inbound: ChainConfig,
     pub outbound: ChainConfig,
     #[serde(default)]
     pub timeouts: HashMap<String, u64>,
+    #[serde(default)]
+    pub tag: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AppConfig {
+    pub chains: Vec<Chain>,
 }
 
 impl AppConfig {
@@ -38,9 +46,41 @@ impl AppConfig {
     }
 
     pub fn parse(text: &str) -> Result<Self> {
-        Ok(toml::from_str(text)?)
+        // New format: [[chains]] with name/inbound/outbound.
+        if let Ok(cfg) = toml::from_str::<Self>(text) {
+            if !cfg.chains.is_empty() {
+                return Ok(cfg);
+            }
+        }
+        // Legacy fallback: flat { inbound, outbound } = single "main" chain.
+        #[derive(Deserialize)]
+        struct Legacy {
+            inbound: ChainConfig,
+            outbound: ChainConfig,
+            #[serde(default)]
+            timeouts: HashMap<String, u64>,
+        }
+        let leg: Legacy = toml::from_str(text)?;
+        Ok(Self {
+            chains: vec![Chain {
+                name: "main".to_owned(),
+                inbound: leg.inbound,
+                outbound: leg.outbound,
+                timeouts: leg.timeouts,
+                tag: None,
+            }],
+        })
     }
 
+    pub fn main_chain(&self) -> Result<&Chain> {
+        self.chains
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case("main"))
+            .ok_or_else(|| anyhow!("no chain named 'main'"))
+    }
+}
+
+impl Chain {
     pub fn resolve_timeout(
         &self,
         t: Option<&TimeoutRef>,

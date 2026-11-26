@@ -1,0 +1,228 @@
+use anyhow::Result;
+use cray_core::*;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+
+static TEST_MU: Mutex<()> = Mutex::new(());
+static BG_HIT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn lock_mu() -> std::sync::MutexGuard<'static, ()> {
+    TEST_MU.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct OneShot(Option<BoxedStream>);
+impl Incoming for OneShot {
+    fn accept(&mut self) -> BoxFuture<'_, Option<BoxedStream>> {
+        Box::pin(async move { self.0.take() })
+    }
+}
+
+struct Src;
+impl Layer for Src {
+    fn ports(&self) -> Ports {
+        Ports::LISTENER
+    }
+    fn call<'a>(&'a self, _i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let (a, mut b) = duplex(64);
+            b.write_all(b"hello").await?;
+            b.shutdown().await?;
+            Ok(Output::Streams(Box::new(OneShot(Some(Box::pin(a))))))
+        })
+    }
+}
+
+struct Term;
+impl Layer for Term {
+    fn ports(&self) -> Ports {
+        Ports::TERMINAL
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let mut s = i.stream()?;
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf).await;
+            Ok(Output::Done)
+        })
+    }
+}
+
+struct BgTerm;
+impl Layer for BgTerm {
+    fn ports(&self) -> Ports {
+        Ports::TERMINAL
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let mut s = i.stream()?;
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf).await;
+            BG_HIT
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push("bg-ran".to_owned());
+            Ok(Output::Done)
+        })
+    }
+}
+
+struct FakeDial;
+impl Layer for FakeDial {
+    fn ports(&self) -> Ports {
+        Ports::SOURCE
+    }
+    fn call<'a>(&'a self, _i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let (a, mut b) = duplex(64);
+            b.write_all(b"dialed").await?;
+            b.shutdown().await?;
+            Ok(Output::Stream(Box::pin(a)))
+        })
+    }
+}
+
+fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
+    Ok(Box::new(l))
+}
+
+fn reg() -> Registry {
+    let mut r = Registry::new();
+    r.add("src", |_, _| b(Src));
+    r.add("term", |_, _| b(Term));
+    r.add("bgterm", |_, _| b(BgTerm));
+    r.add("fakedial", |_, _| b(FakeDial));
+    r.add("dispatch", cray_layers::dispatch::build);
+    r
+}
+
+fn bg_ok() -> String {
+    r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "dispatch"
+tag = "bg"
+[[chains.inbound.layers]]
+type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
+
+[[chains]]
+name = "worker"
+tag = "bg"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "bgterm"
+[[chains.outbound.layers]]
+type = "fakedial"
+"#
+    .to_owned()
+}
+
+fn build_err(cfg: &AppConfig, reg: &Registry) -> String {
+    match build_chains(cfg, reg) {
+        Ok(_) => panic!("expected a build error"),
+        Err(e) => format!("{e:#}"),
+    }
+}
+
+#[test]
+fn dispatch_unknown_tag_is_rejected_at_build() {
+    let _g = lock_mu();
+    let toml = r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "dispatch"
+tag = "nope"
+[[chains.inbound.layers]]
+type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
+"#;
+    let cfg = AppConfig::parse(toml).unwrap();
+    let e = build_err(&cfg, &reg());
+    assert!(e.contains("unknown tag"), "{e}");
+}
+
+#[test]
+fn dispatch_only_inbound() {
+    let _g = lock_mu();
+    // dispatch in outbound must fail with side check
+    let toml = r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
+[[chains.outbound.layers]]
+type = "dispatch"
+tag = "bg"
+"#;
+    let cfg = AppConfig::parse(toml).unwrap();
+    // outbound dispatch is rejected by the layer itself (side check),
+    // surfaced as layer 'dispatch' error
+    let e = build_err(&cfg, &reg());
+    assert!(e.contains("Dispatch only in inbound"), "{e}");
+}
+
+#[test]
+fn dispatch_tag_lookup_is_case_insensitive() {
+    let _g = lock_mu();
+    // bg chain tagged "Bg", main refers as "BG" — must resolve
+    let toml = r#"
+[[chains]]
+name = "MAIN"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "dispatch"
+tag = "BG"
+[[chains.inbound.layers]]
+type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
+
+[[chains]]
+name = "worker"
+tag = "bG"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "bgterm"
+[[chains.outbound.layers]]
+type = "fakedial"
+"#;
+    let cfg = AppConfig::parse(toml).unwrap();
+    build_chains(&cfg, &reg()).unwrap();
+    assert!(TAG.contains_key("bg"));
+}
+
+#[tokio::test]
+async fn dispatch_spawns_tagged_chain() {
+    let _g = lock_mu();
+    BG_HIT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let cfg = AppConfig::parse(&bg_ok()).unwrap();
+    let main: Arc<Engine> = build_chains(&cfg, &reg()).unwrap();
+    main.run().await.unwrap();
+    for _ in 0..200 {
+        if BG_HIT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&"bg-ran".to_owned())
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("bg chain never ran");
+}

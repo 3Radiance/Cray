@@ -125,7 +125,8 @@ fn engine_build(cfg_text: &str) -> Result<(), String> {
         let cfg = AppConfig::parse(cfg_text).map_err(|e| format!("{e:#}"))?;
         let mut reg = Registry::new();
         cray_layers::register(&mut reg);
-        Engine::build(&cfg, &reg)
+        let main = cfg.main_chain().map_err(|e| format!("{e:#}"))?;
+        Engine::build(main, &reg)
             .map(|_| ())
             .map_err(|e| format!("{e:#}"))
     }));
