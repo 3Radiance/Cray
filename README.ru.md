@@ -58,10 +58,24 @@ tcp → tls → xhttp2 → auth → протокол
 
 ### Цепочки и роли
 
-Конфигурация это TOML-файл с двумя цепочками слоёв:
+Конфигурация это TOML-файл со списком цепочек:
 
-- **`inbound.layers`**: как принять соединение;
-- **`outbound.layers`**: как выйти дальше.
+```toml
+[[chains]]
+name = "main"   # точка входа, регистр не важен, тег запрещён
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10810"
+
+[[chains.outbound.layers]]
+type = "tcp"
+```
+
+У каждой цепочки есть `name`, `inbound.layers`, `outbound.layers` и необязательный `tag`:
+
+- **`main`** — точка входа, запускается всегда. Имя сравнивается без учёта регистра (`main`, `MAIN`, `Main`), `tag` у него запрещён.
+- **все остальные цепочки обязаны иметь `tag`** (при поиске приводится к нижнему регистру, дубликаты запрещены). Тегированные цепочки собираются на старте и ждут, пока их запустит слой `dispatch` из `main`.
 
 Роль определяется позицией, переключателя client/server нет. Inbound-слои слушают и принимают, outbound-слои звонят. Протокол в конце `outbound.layers` означает, что эта сторона инициирует; в конце `inbound.layers` означает, что принимает.
 
@@ -85,7 +99,10 @@ tcp → tls → xhttp2 → auth → протокол
 | `pad` | выравнивание размеров, чистый шейпер (`stages`, без ключей; см. [docs/ru/shaping.md](docs/ru/shaping.md)) | то же |
 | `auth` | аутентификация кадров: HMAC-тэг на каждую запись, один общий ключ, без хендшейка; см. [docs/ru/auth.md](docs/ru/auth.md) | то же (ключ идентичен на обоих концах) |
 | `vless` | протокол: заворачивает стрим во фрейминг VLESS — заголовок с аутентификацией по UUID (команда TCP), адрес цели, затем полезная нагрузка | протокол: распаковывает фрейминг VLESS, проверяет UUID, коннектится к цели и соединяет оба конца |
-| `pipe` | — | локальный протокол для тестирования и локального прозрачного прокси без сервера: конфига нет; берёт адрес цели из контекста (`ConnectRequest`, его поставляет, например, `http-proxy`), дозванивается до неё через outbound-цепочку (`Dialer`) и сшивает оба конца соединения, пока не упрётся в EOF. Из `Cx` требует только эти два ключа. |
+| `pipe` | то же | локальный протокол для тестирования и локального прозрачного прокси без сервера: конфига нет; берёт адрес цели из контекста (`ConnectRequest`, его поставляет, например, `http-proxy`), дозванивается до неё через outbound-цепочку (`Dialer`) и сшивает оба конца соединения, пока не упрётся в EOF. Из `Cx` требует только эти два ключа. |
+| `dispatch` | Только inbound (`Ports::INIT`): запускает цепочку с `tag = "..."` в фоне и пробрасывает вход дальше нетронутым (`Output::Skip`). Тег резолвится один раз при сборке, неизвестный тег роняет старт сразу. | — |
+
+> ⚠️ **Куда ставить `INIT`-слои (включая `dispatch`).** `INIT`-слой в самом верху inbound — до слушателя (`tcp`/`unix`) — срабатывает один раз на старте. Тот же слой после источника срабатывает на каждое принятое соединение. Поэтому если надо один раз при старте (один раз поднять тегированную цепочку) — ставь `dispatch` первым; в середине цепочки он будет спавнить новую копию целевой цепочки на каждое соединение.
 
 Порядок важен для `pad`: `tcp → tls → pad` прячет паддинг внутри шифрования (рекомендуется). `tcp → pad → tls` тоже работает, но светит формат кадров DPI. `pad` не аутентифицирует; ставь под ним слой `auth` (`tcp → tls → auth → pad → протокол`; см. [docs/ru/auth.md](docs/ru/auth.md)).
 
@@ -99,32 +116,35 @@ tcp → tls → xhttp2 → auth → протокол
 
 ```toml
 # 1. Inbound: слушаем локальный порт и разбираем HTTP CONNECT
-[[inbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
 type = "tcp"
 addr = "127.0.0.1:10810"
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "http-proxy"
 
 # 2. Outbound: туннель до сервера
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "tcp"
 addr = "127.0.0.1:10811"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "tls"
 sni = "domain.com"
 tls_path = "./tls.toml"
 http2_path = "./http2.toml"   # читается только при alps = true
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "http2"
 path = "/tun"
 host = "idk.com"
 method = "POST"
 config = "./http2.toml"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "vless"     # протокол всегда последний
 uuid = "11111111-1111-4111-8111-111111111111"   # заглушка, сгенерируйте свой
 ```
@@ -138,11 +158,14 @@ uuid = "11111111-1111-4111-8111-111111111111"   # заглушка, сгенер
 ### Сервер
 
 ```toml
-[[inbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
 type = "tcp"
 addr = "127.0.0.1:10811"
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "tls"
 certs = [
     { sni = "domain.com", cert = "/path/to/fullchain.pem", key = "/path/to/privkey.pem" },
@@ -150,17 +173,17 @@ certs = [
 default = "domain.com"
 alpn = ["h2"]
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "http2"
 path = "/tun"
 host = "idk.com"
 method = "POST"
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "vless"
 uuid = "11111111-1111-4111-8111-111111111111"   # тот же UUID, что в outbound-конфиге
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "tcp"        # без адреса: подключаемся к цели, которую запросил протокол
 ```
 
@@ -177,16 +200,19 @@ type = "tcp"        # без адреса: подключаемся к цели,
 
 ```toml
 # клиент
-[[outbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.outbound.layers]]
 type = "tcp"
 addr = "cdn.example.com:443"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "tls"
 sni = "cdn.example.com"
 tls_path = "./tls.toml"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "xhttp2"
 host = "cdn.example.com"
 path = "/api/sync"
@@ -194,18 +220,21 @@ method = "POST"
 config = "./xhttp2.toml"   # задаёт заголовки Session ID и порядкового номера
 mode = "PacketUp"          # или "StreamUp"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "vless"
 uuid = "11111111-1111-4111-8111-111111111111"
 ```
 
 ```toml
 # сервер (за reverse proxy)
-[[inbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
 type = "tcp"
 addr = "127.0.0.1:10811"
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "xhttp2"
 host = "cdn.example.com"
 path = "/api/sync"
@@ -213,15 +242,57 @@ method = "POST"
 config = "./xhttp2.toml"
 mode = "PacketUp"          # должен совпадать с клиентом
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "vless"
 uuid = "11111111-1111-4111-8111-111111111111"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "tcp"
 ```
 
 Режимы, маркеры заголовков `id` и `seq` и заметки о работе за CDN описаны в [docs/ru/xhttp2.md](docs/ru/xhttp2.md). Пример профиля лежит в [`conf/xhttp2.toml`](conf/xhttp2.toml).
+
+### Несколько цепочек через `dispatch`
+
+`main` умеет запускать другие цепочки по тегу. Все не-`main` цепочки собираются на старте; `dispatch` (только inbound) один раз при сборке ищет `tag` и при срабатывании поднимает эту цепочку в фоне.
+
+```toml
+[[chains]]
+name = "main"
+
+# dispatch первым = один раз на старте; после tcp = на каждое соединение
+[[chains.inbound.layers]]
+type = "dispatch"
+tag = "worker"
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10810"
+
+[[chains.inbound.layers]]
+type = "pipe"
+
+[[chains.outbound.layers]]
+type = "tcp"
+
+# собирается на старте, запускается через dispatch
+[[chains]]
+name = "worker"
+tag = "worker"
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10811"
+
+[[chains.inbound.layers]]
+type = "vless"
+uuid = "11111111-1111-4111-8111-111111111111"
+
+[[chains.outbound.layers]]
+type = "tcp"
+```
+
+Правила: `main` сравнивается без учёта регистра и не должен иметь `tag`; у всех остальных цепочек `tag` обязан быть и должен быть уникальным (поиск в нижнем регистре). Неизвестный `tag` в `dispatch` роняет сборку на старте, а не на соединении.
 
 ---
 
@@ -293,7 +364,7 @@ RUST_LOG=info ./cray --config server.toml
 RUST_LOG=info,TLS=debug,FRAG=trace ./cray --config client.toml
 ```
 
-Теги: `CHAIN`, `INB`, `HTTP`, `TLS`, `CERT`, `H2`, `XH2`, `VLESS`, `JITTER`, `FRAG`, `PAD`. Подробности по каждому соединению пишутся на уровнях `debug` и `trace`, поэтому `info` остаётся тихим.
+Теги: `CHAIN`, `INB`, `INIT`, `HTTP`, `TLS`, `CERT`, `H2`, `XH2`, `VLESS`, `JITTER`, `FRAG`, `PAD`. Подробности по каждому соединению пишутся на уровнях `debug` и `trace`, поэтому `info` остаётся тихим.
 
 ---
 
@@ -302,6 +373,7 @@ RUST_LOG=info,TLS=debug,FRAG=trace ./cray --config client.toml
 ### Работает
 
 - Слои `tcp`, `unix`, `http-proxy`, `tls`, `http2`, `xhttp2`, `pipe` и `vless`, а также обёртки `jitter`, `fragment`, `pad` и `auth`.
+- Несколько `[[chains]]` с `dispatch`: `main` запускает тегированные цепочки по имени.
 - Сборка inbound- и outbound-цепочек из конфига и проверка порядка слоёв.
 - `http2`: HTTP/2-клиент с профилем и сервер с настраиваемыми ответами и отказами; см. [docs/ru/http2.md](docs/ru/http2.md).
 - `xhttp2`: upload и download разнесены по отдельным HTTP/2-запросам и связываются по заголовку Session ID на ваш выбор. `StreamUp` стримит upload одним `POST`; `PacketUp` отправляет его упорядоченными `POST`-пакетами с восстановлением порядка через персональный буфер реордера сессии и прогнан через Cloudflare и nginx. Простаивающие и несопоставленные сессии удаляет фоновый GC. См. [docs/ru/xhttp2.md](docs/ru/xhttp2.md).

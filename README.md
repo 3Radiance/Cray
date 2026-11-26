@@ -58,10 +58,24 @@ In most proxy cores the protocol is tied to a transport: a new transport means r
 
 ### Chains and roles
 
-The configuration is a TOML file with two layer chains:
+The configuration is a TOML file with a list of chains:
 
-- **`inbound.layers`**: how to accept a connection;
-- **`outbound.layers`**: how to connect onward.
+```toml
+[[chains]]
+name = "main"   # entrypoint, case-insensitive, must not have a tag
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10810"
+
+[[chains.outbound.layers]]
+type = "tcp"
+```
+
+Each chain has `name`, `inbound.layers`, `outbound.layers` and an optional `tag`:
+
+- **`main`** is the entrypoint and is always started. The name matches case-insensitively (`main`, `MAIN`, `Main`), and it must not carry a `tag`.
+- **every other chain must have a `tag`** (lowercased on lookup, duplicates are rejected). Tagged chains are built at startup and wait to be started by a `dispatch` layer from `main`.
 
 Role follows position, there is no client/server switch. Inbound layers listen and accept, outbound layers dial. A protocol layer at the end of `outbound.layers` means this side initiates; at the end of `inbound.layers` it means this side accepts.
 
@@ -85,7 +99,10 @@ Role follows position, there is no client/server switch. Inbound layers listen a
 | `pad` | Size equalization, a pure shaper (`stages`, no keys; see [docs/eng/shaping.md](docs/eng/shaping.md)). | Same. |
 | `auth` | Frame authentication: an HMAC-SHA256 tag over every record, one shared key, no handshake; see [docs/eng/auth.md](docs/eng/auth.md). | Same (identical key on both ends). |
 | `vless` | Protocol: wraps the stream into VLESS framing — a UUID-authenticated header (TCP command), the target address, then the payload. | Protocol: unwraps VLESS framing, verifies the UUID, dials the target and pipes the two ends together. |
-| `pipe` | — | Local protocol for testing and a local transparent proxy without a server: no config; reads the target address from the context (`ConnectRequest`, provided e.g. by `http-proxy`), dials it through the outbound chain (`Dialer`) and pipes the two ends together until EOF. Requires both of those keys from `Cx`, nothing else. |
+| `pipe` | Same | Local protocol for testing and a local transparent proxy without a server: no config; reads the target address from the context (`ConnectRequest`, provided e.g. by `http-proxy`), dials it through the outbound chain (`Dialer`) and pipes the two ends together until EOF. Requires both of those keys from `Cx`, nothing else. |
+| `dispatch` | Inbound only (`Ports::INIT`): starts the chain with `tag = "..."` in the background and passes the input through untouched (`Output::Skip`). The tag is resolved once at build time, so an unknown tag fails fast at startup. | — |
+
+> ⚠️ **Where to put `INIT` layers (`dispatch` included).** An `INIT` layer placed at the very top of inbound — before the listener (`tcp`/`unix`) — runs once at startup. The same layer placed after the source runs once per accepted connection. So if it must fire once (start a tagged chain a single time), put `dispatch` first; in the middle of the chain it would spawn a new copy of the target chain per connection.
 
 Placement matters for `pad`: `tcp → tls → pad` hides padding inside the encryption (recommended). `tcp → pad → tls` also works, but exposes the framing to DPI. `pad` does not authenticate; put the `auth` layer under it (`tcp → tls → auth → pad → protocol`; see [docs/eng/auth.md](docs/eng/auth.md)).
 
@@ -99,32 +116,35 @@ Placement matters for `pad`: `tcp → tls → pad` hides padding inside the encr
 
 ```toml
 # 1. Inbound: listen on a local port and parse HTTP CONNECT
-[[inbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
 type = "tcp"
 addr = "127.0.0.1:10810"
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "http-proxy"
 
 # 2. Outbound: tunnel to the server
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "tcp"
 addr = "127.0.0.1:10811"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "tls"
 sni = "domain.com"
 tls_path = "./tls.toml"
 http2_path = "./http2.toml"   # read only when alps = true
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "http2"
 path = "/tun"
 host = "idk.com"
 method = "POST"
 config = "./http2.toml"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "vless"     # the protocol is always last
 uuid = "11111111-1111-4111-8111-111111111111"   # placeholder, generate your own
 ```
@@ -138,11 +158,14 @@ What happens:
 ### Server
 
 ```toml
-[[inbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
 type = "tcp"
 addr = "127.0.0.1:10811"
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "tls"
 certs = [
     { sni = "domain.com", cert = "/path/to/fullchain.pem", key = "/path/to/privkey.pem" },
@@ -150,17 +173,17 @@ certs = [
 default = "domain.com"
 alpn = ["h2"]
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "http2"
 path = "/tun"
 host = "idk.com"
 method = "POST"
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "vless"
 uuid = "11111111-1111-4111-8111-111111111111"   # the same UUID as in the outbound config
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "tcp"        # no address: connect to the destination requested by the protocol
 ```
 
@@ -177,16 +200,19 @@ The same layers act as acceptors here:
 
 ```toml
 # client
-[[outbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.outbound.layers]]
 type = "tcp"
 addr = "cdn.example.com:443"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "tls"
 sni = "cdn.example.com"
 tls_path = "./tls.toml"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "xhttp2"
 host = "cdn.example.com"
 path = "/api/sync"
@@ -194,18 +220,21 @@ method = "POST"
 config = "./xhttp2.toml"   # defines the session-ID and sequence headers
 mode = "PacketUp"          # or "StreamUp"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "vless"
 uuid = "11111111-1111-4111-8111-111111111111"
 ```
 
 ```toml
 # server (behind a reverse proxy)
-[[inbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
 type = "tcp"
 addr = "127.0.0.1:10811"
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "xhttp2"
 host = "cdn.example.com"
 path = "/api/sync"
@@ -213,15 +242,57 @@ method = "POST"
 config = "./xhttp2.toml"
 mode = "PacketUp"          # must match the client
 
-[[inbound.layers]]
+[[chains.inbound.layers]]
 type = "vless"
 uuid = "11111111-1111-4111-8111-111111111111"
 
-[[outbound.layers]]
+[[chains.outbound.layers]]
 type = "tcp"
 ```
 
 The modes, the `id` and `seq` header markers and the notes on running behind a CDN are in [docs/eng/xhttp2.md](docs/eng/xhttp2.md). A sample profile is in [`conf/xhttp2.toml`](conf/xhttp2.toml).
+
+### Multiple chains with `dispatch`
+
+`main` can start other chains by tag. All non-`main` chains are built at startup; `dispatch` (inbound only) looks the `tag` up once at build time and spawns that chain in the background when it fires.
+
+```toml
+[[chains]]
+name = "main"
+
+# dispatch first = runs once at startup; after tcp = once per connection
+[[chains.inbound.layers]]
+type = "dispatch"
+tag = "worker"
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10810"
+
+[[chains.inbound.layers]]
+type = "pipe"
+
+[[chains.outbound.layers]]
+type = "tcp"
+
+# built at startup, started by dispatch
+[[chains]]
+name = "worker"
+tag = "worker"
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10811"
+
+[[chains.inbound.layers]]
+type = "vless"
+uuid = "11111111-1111-4111-8111-111111111111"
+
+[[chains.outbound.layers]]
+type = "tcp"
+```
+
+Rules: `main` matches case-insensitively and must not have a `tag`; every other chain must have a unique `tag` (lookup is lowercased). An unknown `tag` in `dispatch` fails the build at startup, not per connection.
 
 ---
 
@@ -293,7 +364,7 @@ RUST_LOG=info ./cray --config server.toml
 RUST_LOG=info,TLS=debug,FRAG=trace ./cray --config client.toml
 ```
 
-Tags: `CHAIN`, `INB`, `HTTP`, `TLS`, `CERT`, `H2`, `XH2`, `VLESS`, `JITTER`, `FRAG`, `PAD`. Per-connection details are logged at `debug` and `trace`, so `info` stays quiet.
+Tags: `CHAIN`, `INB`, `INIT`, `HTTP`, `TLS`, `CERT`, `H2`, `XH2`, `VLESS`, `JITTER`, `FRAG`, `PAD`. Per-connection details are logged at `debug` and `trace`, so `info` stays quiet.
 
 ---
 
@@ -302,6 +373,7 @@ Tags: `CHAIN`, `INB`, `HTTP`, `TLS`, `CERT`, `H2`, `XH2`, `VLESS`, `JITTER`, `FR
 ### Working
 
 - Layers `tcp`, `unix`, `http-proxy`, `tls`, `http2`, `xhttp2`, `pipe` and `vless`, and the `jitter`, `fragment`, `pad` and `auth` wrappers.
+- Multiple `[[chains]]` with `dispatch`: `main` starts tagged chains by name.
 - Building inbound and outbound chains from the config and validating the layer order.
 - `http2`: a profiled HTTP/2 client and a server with configurable responses and rejections; see [docs/eng/http2.md](docs/eng/http2.md).
 - `xhttp2`: upload and download split across separate HTTP/2 requests, correlated by a session-ID header of your choice. `StreamUp` streams the upload in one `POST`; `PacketUp` sends it as ordered `POST` packets restored by a per-session reorder buffer, and has been run through Cloudflare and nginx. Idle and never-paired sessions are expired by a background GC. See [docs/eng/xhttp2.md](docs/eng/xhttp2.md).
