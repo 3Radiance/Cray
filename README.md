@@ -88,7 +88,7 @@ Role follows position, there is no client/server switch. Inbound layers listen a
 
 | Layer | outbound | inbound |
 |---|---|---|
-| `tcp` | Dials `addr`; without `addr`, connects directly to the destination (like “freedom/direct”). | Listens on `addr`. |
+| `tcp` | Dials `addr`; without `addr`, connects directly to the destination (like “freedom/direct”). `protect = true` (outbound only): raw socket excluded from the tunnel via `SO_MARK`, needs `mark`. | Listens on `addr`. |
 | `unix` | Connects to `addr`. | Listens on `addr`. |
 | `http-proxy` | Proxy chaining: sends CONNECT to a fixed `addr` through the previous stream. | Accepts HTTP CONNECT from the browser and extracts the destination address. |
 | `tls` | Outbound handshake: `sni` and a configurable fingerprint. | Terminates TLS: picks the certificate by SNI (`certs`/`default`) and performs the handshake. |
@@ -102,6 +102,8 @@ Role follows position, there is no client/server switch. Inbound layers listen a
 | `pipe` | Same | Local protocol for testing and a local transparent proxy without a server: no config; reads the target address from the context (`ConnectRequest`, provided e.g. by `http-proxy`), dials it through the outbound chain (`Dialer`) and pipes the two ends together until EOF. Requires both of those keys from `Cx`, nothing else. |
 | `dispatch` | Inbound only (`Ports::INIT`): starts the chains with `tags = [...]` in the background and passes the input through untouched (`Output::Skip`). Tags are resolved once at build time, so an unknown tag fails fast at startup. | — |
 | `router` | Test-only for now (`Ports::WRAP`, `tag = "..."`): hands the stream to the tagged half-chain and returns its other end. Real rule-based routing will grow on top of it. | Test-only for now (`Ports::WRAP`, `tag = "..."`): hands the stream plus the parent `Dialer` to the tagged half-chain and consumes it. Real rule-based routing will grow on top of it. |
+
+> ⚠️ **`protect` mode is not fully ready.** There is no internal DNS yet, so names are resolved through the system resolver. In TUN mode every DNS query leaves through the tunnel and loops back into it — use literal IP addresses in `addr` until the internal DNS with fallback lands.
 
 > ⚠️ **Where to put `INIT` layers (`dispatch` included).** An `INIT` layer placed at the very top of inbound — before the listener (`tcp`/`unix`) — runs once at startup. The same layer placed after the source runs once per accepted connection. So if it must fire once (start a tagged chain a single time), put `dispatch` first; in the middle of the chain it would spawn a new copy of the target chain per connection.
 
