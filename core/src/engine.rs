@@ -259,6 +259,9 @@ impl Engine {
 
             let mut dial = build_entries(&out.layers, &bcx, reg, cfg)?;
             let mut dial_protos = split_protocols(&mut dial, "outbound")?;
+            if dial_protos.is_empty() {
+                bail!("failed get terminal in the chain")
+            }
             let terminal = dial_protos.remove(0);
 
             ensure!(
