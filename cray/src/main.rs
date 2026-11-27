@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use clap::Parser;
-use cray_core::{AppConfig, Registry, build_chains};
+use cray_core::{AppConfig, Cx, Input, Registry, build_chains};
 
 #[derive(Parser)]
 struct Args {
@@ -43,8 +43,8 @@ async fn main() -> Result<()> {
                             "{}: ok (chain '{}': {} inbound layers, {} outbound layers, {} chains total)",
                             args.config,
                             m.name,
-                            m.inbound.layers.len(),
-                            m.outbound.layers.len(),
+                            m.inbound.as_ref().map_or(0, |c| c.layers.len()),
+                            m.outbound.as_ref().map_or(0, |c| c.layers.len()),
                             cfg.chains.len()
                         );
                         Ok(())
@@ -62,5 +62,5 @@ async fn main() -> Result<()> {
         };
     }
 
-    built?.1.run().await
+    built?.1.run(Input::None, &Cx::default()).await
 }

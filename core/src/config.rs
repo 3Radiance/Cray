@@ -26,8 +26,8 @@ pub struct ChainConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Chain {
     pub name: String,
-    pub inbound: ChainConfig,
-    pub outbound: ChainConfig,
+    pub inbound: Option<ChainConfig>,
+    pub outbound: Option<ChainConfig>,
     #[serde(default)]
     pub timeouts: HashMap<String, u64>,
     #[serde(default)]
@@ -64,8 +64,8 @@ impl AppConfig {
         Ok(Self {
             chains: vec![Chain {
                 name: "main".to_owned(),
-                inbound: leg.inbound,
-                outbound: leg.outbound,
+                inbound: Some(leg.inbound),
+                outbound: Some(leg.outbound),
                 timeouts: leg.timeouts,
                 tag: None,
             }],

@@ -14,6 +14,7 @@ pub enum Dialer {
         stage: Arc<Entry>,
     },
     Once(Arc<Mutex<Option<BoxedStream>>>),
+    None,
 }
 impl Dialer {
     pub async fn dial_to(&self, cx: &Cx, target: ConnectRequest) -> Result<BoxedStream> {
@@ -49,6 +50,10 @@ impl Dialer {
                 .unwrap()
                 .take()
                 .ok_or_else(|| anyhow!("Once dialer: stream already taken")),
+
+            Dialer::None => {
+                bail!("Dialer None")
+            }
         }
     }
 }

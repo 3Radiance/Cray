@@ -1,6 +1,7 @@
 use crate::api::{BoxFuture, BuildCx, ConnectRequest, Input, Output, Port, Side};
 use crate::chain::{
-    Chain, Entry, build_entries, check_links, check_requires, feeds_stream, last_stream_giver,
+    Chain, Entry, build_entries, check_links, check_links_leg, check_requires, feeds_stream,
+    last_stream_giver,
 };
 use crate::config::{AppConfig, Chain as ChainConf};
 use crate::cx::{Cx, Key, key};
@@ -19,10 +20,10 @@ use std::{
 pub static TAG: LazyLock<DashMap<String, Arc<Engine>>> = LazyLock::new(DashMap::new);
 
 pub struct Engine {
-    head: Arc<Chain>,
-    head_stages: Vec<Arc<Entry>>,
+    head: Option<Arc<Chain>>,
+    head_stages: Option<Vec<Arc<Entry>>>,
     terminal: Entry,
-    dialer: Dialer,
+    pub dialer: Dialer,
 }
 
 pub(crate) async fn with_timeout<T>(
@@ -62,6 +63,9 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
     if main.tag.is_some() {
         bail!("Main chain dont need tag remove this")
     }
+    if main.inbound.is_none() && main.outbound.is_none() {
+        bail!("Main chain need inbound and outbound")
+    }
 
     TAG.clear();
 
@@ -69,6 +73,20 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
         if chain.name.eq_ignore_ascii_case("main") {
             continue;
         }
+        if chain.inbound.is_none() && chain.outbound.is_none() {
+            if let Some(tag) = &chain.tag {
+                let key = tag.to_lowercase();
+                if TAG.contains_key(&key) {
+                    bail!("duplicate tag '{tag}'");
+                }
+                let eng = Engine::build_leg(chain, reg)?;
+                TAG.insert(key, Arc::new(eng));
+            } else {
+                bail!("Chain: {}, need tag", chain.name)
+            }
+            continue;
+        }
+
         if let Some(tag) = &chain.tag {
             let key = tag.to_lowercase();
             if TAG.contains_key(&key) {
@@ -87,8 +105,18 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
 impl Engine {
     pub fn build(cfg: &ChainConf, reg: &Registry) -> Result<Engine> {
         let bcx = |side| BuildCx { side };
-        let mut head = build_entries(&cfg.inbound.layers, &bcx(Side::Inbound), reg, cfg)?;
-        let mut dial = build_entries(&cfg.outbound.layers, &bcx(Side::Outbound), reg, cfg)?;
+        let mut head = build_entries(
+            &cfg.inbound.as_ref().unwrap().layers,
+            &bcx(Side::Inbound),
+            reg,
+            cfg,
+        )?;
+        let mut dial = build_entries(
+            &cfg.outbound.as_ref().unwrap().layers,
+            &bcx(Side::Outbound),
+            reg,
+            cfg,
+        )?;
 
         let mut head_protos = split_protocols(&mut head, "inbound")?;
         let dial_protos = split_protocols(&mut dial, "outbound")?;
@@ -158,63 +186,199 @@ impl Engine {
         }
 
         Ok(Engine {
-            head: Arc::new(Chain { entries: head }),
-            head_stages: head_stages.into_iter().map(Arc::new).collect(),
+            head: Some(Arc::new(Chain { entries: head })),
+            head_stages: Some(head_stages.into_iter().map(Arc::new).collect()),
             terminal,
             dialer,
         })
     }
 
-    pub async fn run(self: Arc<Self>) -> Result<()> {
-        drive(self, 0, Input::None, Cx::default()).await
+    pub async fn run(self: Arc<Self>, input: Input, cx: &Cx) -> Result<()> {
+        drive(self, 0, input, cx.clone()).await
+    }
+
+    pub fn build_leg(cfg: &ChainConf, reg: &Registry) -> Result<Engine> {
+        if let Some(inb) = &cfg.inbound {
+            let bcx = BuildCx {
+                side: Side::Inbound,
+            };
+            let mut inb = build_entries(&inb.layers, &bcx, reg, cfg)?;
+            let mut head_protos = split_protocols(&mut inb, "inbound")?;
+            let terminal = if let Some(t) = head_protos.pop() {
+                t
+            } else {
+                bail!("failed get terminal in the chain")
+            };
+
+            ensure!(
+                terminal.layer.ports().takes == Port::Stream,
+                "terminal layer '{}' must take a stream",
+                terminal.name
+            );
+
+            check_links_leg(&inb, "inbound")?;
+            let last = last_stream_giver(&inb).expect("checked");
+            ensure!(
+                feeds_stream(last.layer.ports().gives),
+                "inbound: last layer '{}' must give streams for the terminal",
+                last.name
+            );
+
+            let mut provided: HashSet<Key> = HashSet::new();
+            check_requires(&inb, &mut provided, "inbound")?;
+            provided.extend(terminal.layer.provides());
+
+            let mut term_env = provided.clone();
+            term_env.insert(key::<Dialer>());
+            check_requires(std::slice::from_ref(&terminal), &mut term_env, "terminal")?;
+
+            let mut stage_env = provided.clone();
+            stage_env.insert(key::<Dialer>());
+            stage_env.insert(key::<ConnectRequest>());
+            for s in head_protos.iter() {
+                ensure!(
+                    s.layer.ports().takes == Port::Stream,
+                    "stage '{}' must take a stream",
+                    s.name
+                );
+                check_requires(std::slice::from_ref(s), &mut stage_env.clone(), "stage")?;
+            }
+
+            return Ok(Engine {
+                head: Some(Arc::new(Chain { entries: inb })),
+                head_stages: Some(head_protos.into_iter().map(Arc::new).collect()),
+                terminal,
+                dialer: Dialer::None,
+            });
+        }
+
+        if let Some(out) = &cfg.outbound {
+            let bcx = BuildCx {
+                side: Side::Outbound,
+            };
+
+            let mut dial = build_entries(&out.layers, &bcx, reg, cfg)?;
+            let mut dial_protos = split_protocols(&mut dial, "outbound")?;
+            let terminal = dial_protos.remove(0);
+
+            ensure!(
+                terminal.layer.ports().takes == Port::Stream,
+                "terminal layer '{}' must take a stream",
+                terminal.name
+            );
+
+            check_links_leg(&dial, "outbound")?;
+            for e in &dial {
+                ensure!(
+                    e.layer.ports().gives == Port::Stream,
+                    "outbound: layer '{}' must give a single stream (it is used for dialing)",
+                    e.name
+                );
+            }
+
+            let provided: HashSet<Key> = HashSet::new();
+
+            let mut term_env = provided.clone();
+            term_env.insert(key::<Dialer>());
+            check_requires(std::slice::from_ref(&terminal), &mut term_env, "terminal")?;
+
+            let mut stage_env = provided.clone();
+            stage_env.insert(key::<Dialer>());
+            stage_env.insert(key::<ConnectRequest>());
+            for s in dial_protos.iter() {
+                ensure!(
+                    s.layer.ports().takes == Port::Stream,
+                    "stage '{}' must take a stream",
+                    s.name
+                );
+                check_requires(std::slice::from_ref(s), &mut stage_env.clone(), "stage")?;
+            }
+
+            let mut dial_provided = provided.clone();
+            dial_provided.insert(key::<ConnectRequest>());
+            check_requires(&dial, &mut dial_provided, "outbound")?;
+
+            let mut dialer = Dialer::Chain(Arc::new(Chain { entries: dial }));
+            for p in dial_protos.into_iter().rev() {
+                dialer = Dialer::Stage {
+                    below: Arc::new(dialer),
+                    stage: Arc::new(p),
+                };
+            }
+
+            return Ok(Engine {
+                head: None,
+                head_stages: None,
+                terminal,
+                dialer,
+            });
+        }
+
+        return Err(anyhow!("Chain: {}, dont have layers", cfg.name));
     }
 }
 
 fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'static, Result<()>> {
     Box::pin(async move {
-        let Some(e) = eng.head.entries.get(i) else {
-            let mut input = input;
-            for st in &eng.head_stages {
-                let (a, b) = tokio::io::duplex(32 * 1024);
-                let mut c = cx.clone();
-                c.put(Dialer::Once(Arc::new(Mutex::new(Some(Box::pin(b))))));
-                let st = st.clone();
-                let inp = std::mem::replace(&mut input, Input::Stream(Box::pin(a)));
-                tokio::spawn(async move {
-                    if let Err(e) = st.layer.call(inp, &mut c).await {
-                        log_tag!(error, "CHAIN", "stage '{}': {:#}", st.name, e);
-                    }
-                });
+        if eng.head.is_none() || eng.head_stages.is_none() {
+            match eng.dialer {
+                Dialer::None => {}
+                _ => cx.put(eng.dialer.clone()),
             }
-            cx.put(eng.dialer.clone());
             return match eng.terminal.layer.call(input, &mut cx).await? {
                 Output::Done => Ok(()),
                 _ => bail!("terminal layer '{}' must give Done", eng.terminal.name),
             };
-        };
-
-        log_tag!(debug, "CHAIN", "calling layer: {}", e.name);
-        let out = with_timeout(&e.name, e.timeout, e.layer.call(input, &mut cx)).await?;
-
-        match out {
-            Output::Stream(s) => drive(eng, i + 1, Input::Stream(s), cx).await,
-            Output::Streams(mut inc) => {
-                while let Some(s) = inc.accept().await {
-                    let (eng, cx) = (eng.clone(), cx.clone());
+        } else {
+            let head = eng.head.as_ref().unwrap();
+            let head_stages = eng.head_stages.as_ref().unwrap();
+            let Some(e) = head.entries.get(i) else {
+                let mut input = input;
+                for st in head_stages {
+                    let (a, b) = tokio::io::duplex(32 * 1024);
+                    let mut c = cx.clone();
+                    c.put(Dialer::Once(Arc::new(Mutex::new(Some(Box::pin(b))))));
+                    let st = st.clone();
+                    let inp = std::mem::replace(&mut input, Input::Stream(Box::pin(a)));
                     tokio::spawn(async move {
-                        if let Err(err) = drive(eng, i + 1, Input::Stream(s), cx).await {
-                            log_tag!(error, "CHAIN", "connection: {:#}", err);
+                        if let Err(e) = st.layer.call(inp, &mut c).await {
+                            log_tag!(error, "CHAIN", "stage '{}': {:#}", st.name, e);
                         }
                     });
                 }
-                Ok(())
+                match eng.dialer {
+                    Dialer::None => {}
+                    _ => cx.put(eng.dialer.clone()),
+                }
+                return match eng.terminal.layer.call(input, &mut cx).await? {
+                    Output::Done => Ok(()),
+                    _ => bail!("terminal layer '{}' must give Done", eng.terminal.name),
+                };
+            };
+
+            log_tag!(debug, "CHAIN", "calling layer: {}", e.name);
+            let out = with_timeout(&e.name, e.timeout, e.layer.call(input, &mut cx)).await?;
+
+            match out {
+                Output::Stream(s) => drive(eng, i + 1, Input::Stream(s), cx).await,
+                Output::Streams(mut inc) => {
+                    while let Some(s) = inc.accept().await {
+                        let (eng, cx) = (eng.clone(), cx.clone());
+                        tokio::spawn(async move {
+                            if let Err(err) = drive(eng, i + 1, Input::Stream(s), cx).await {
+                                log_tag!(error, "CHAIN", "connection: {:#}", err);
+                            }
+                        });
+                    }
+                    Ok(())
+                }
+                Output::Done => bail!(
+                    "layer '{}' gave Done in the middle of the chain",
+                    head.entries[i].name
+                ),
+                Output::Consumed => Ok(()),
+                Output::Skip(inp) => drive(eng, i + 1, inp, cx).await,
             }
-            Output::Done => bail!(
-                "layer '{}' gave Done in the middle of the chain",
-                eng.head.entries[i].name
-            ),
-            Output::Consumed => Ok(()),
-            Output::Skip(inp) => drive(eng, i + 1, inp, cx).await,
         }
     })
 }
