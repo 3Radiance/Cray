@@ -371,7 +371,7 @@ RUST_LOG=info ./cray --config server.toml
 RUST_LOG=info,TLS=debug,FRAG=trace ./cray --config client.toml
 ```
 
-Теги: `CHAIN`, `INB`, `INIT`, `HTTP`, `TLS`, `CERT`, `H2`, `XH2`, `VLESS`, `JITTER`, `FRAG`, `PAD`. Подробности по каждому соединению пишутся на уровнях `debug` и `trace`, поэтому `info` остаётся тихим.
+Теги (по одному на слой, плюс `MAIN`/`CHAIN` для ядра): `MAIN`, `CHAIN`, `TCP`, `UNIX`, `TUN`, `HTTP-PROXY`, `TLS`, `CERT`, `H2`, `XH2`, `VLESS`, `PIPE`, `ROUTER`, `DISPATCH`, `JITTER`, `FRAG`, `PAD`, `AUTH`. Жизненный цикл и access-лог (слушаем, принятые соединения, дозвоны, цели апстрима, пересадки в ноги) идут в `info`; подробности по каждому соединению остаются на `debug` и `trace`.
 
 ---
 
