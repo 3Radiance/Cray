@@ -88,7 +88,7 @@ Role follows position, there is no client/server switch. Inbound layers listen a
 
 | Layer | outbound | inbound |
 |---|---|---|
-| `tcp` | Dials `addr`; without `addr`, connects directly to the destination (like “freedom/direct”). `protect = true` (outbound only): raw socket excluded from the tunnel via `SO_MARK`, needs `mark`. | Listens on `addr`. |
+| `tcp` | Dials `addr`; without `addr`, connects directly to the destination (like “freedom/direct”). `protect = true` (outbound only): raw socket excluded from the tunnel via `SO_MARK`, needs `mark` and `mode = "Create"` (builds and registers the protector here) or `mode = "Fd"` (protector comes from the outside, e.g. Android). | Listens on `addr`. |
 | `unix` | Connects to `addr`. | Listens on `addr`. |
 | `http-proxy` | Proxy chaining: sends CONNECT to a fixed `addr` through the previous stream. | Accepts HTTP CONNECT from the browser and extracts the destination address. |
 | `tls` | Outbound handshake: `sni` and a configurable fingerprint. | Terminates TLS: picks the certificate by SNI (`certs`/`default`) and performs the handshake. |

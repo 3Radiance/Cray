@@ -59,6 +59,7 @@ async fn connect_protected(target: &str) -> Result<tokio::net::TcpStream> {
 struct TcpCfg {
     addr: Option<String>,
     protect: Option<bool>,
+    mode: Option<String>,
     mark: Option<u32>,
 }
 
@@ -154,12 +155,25 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     if bcx.side == Side::Inbound && cfg.addr.is_none() {
         bail!("tcp inbound needs 'addr'");
     }
-    if bcx.side == Side::Outbound && cfg.protect.is_some() {
-        if cfg.mark.is_none() {
-            bail!("failed protect mode need mark")
+    if bcx.side == Side::Inbound && cfg.protect.unwrap_or(false) {
+        bail!("tcp protect its only outbound");
+    }
+    if bcx.side == Side::Outbound && cfg.protect.unwrap_or(false) {
+        match cfg.mode.as_deref() {
+            #[cfg(not(target_os = "android"))]
+            Some("Create") => {
+                let mark = cfg
+                    .mark
+                    .ok_or_else(|| anyhow!("failed protect mode need mark"))?;
+                set_protect(TunProtect::new(mark));
+            }
+            Some("Fd") => {}
+            #[cfg(target_os = "android")]
+            Some(m) => bail!("protect mode {m} is not available on Android"),
+            #[cfg(not(target_os = "android"))]
+            Some(m) => bail!("unknown protect mode: {m}"),
+            None => bail!("protect mode need 'Create' or 'Fd'"),
         }
-        let protect = TunProtect::new(cfg.mark.unwrap());
-        set_protect(protect);
         Ok(Box::new(Tcp {
             addr: cfg.addr,
             side: bcx.side,
