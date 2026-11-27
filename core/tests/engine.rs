@@ -273,7 +273,10 @@ type = "initterm"
 type = "fakedial"
 "#;
     let engine = build_one(toml, &reg());
-    Arc::new(engine).run().await.unwrap();
+    Arc::new(engine)
+        .run(Input::None, &Cx::default())
+        .await
+        .unwrap();
     // both inits ran (in config order) before anything else touched the flow;
     // the terminal sees the stream because Skip passed it through both inits.
     // only the last init's stamp survives in the cx, so the terminal logs a2.
@@ -295,7 +298,10 @@ type = "initterm"
 type = "fakedial"
 "#;
     let engine = build_one(toml, &reg());
-    Arc::new(engine).run().await.unwrap();
+    Arc::new(engine)
+        .run(Input::None, &Cx::default())
+        .await
+        .unwrap();
     // init received the stream mid-chain and Skip'd it intact to the terminal
     wait_init("b", "init|hello").await;
 }
@@ -316,7 +322,10 @@ type = "initterm"
 type = "fakedial"
 "#;
     let engine = build_one(toml, &reg());
-    Arc::new(engine).run().await.unwrap();
+    Arc::new(engine)
+        .run(Input::None, &Cx::default())
+        .await
+        .unwrap();
     // init logged first, then the reader saw the stamp the init put in the cx
     wait_init("c", "init|seen|hello").await;
 }
@@ -352,7 +361,10 @@ type = "dst"
 #[tokio::test]
 async fn runs_chain_and_dials() {
     let engine = build_one(GOOD, &reg());
-    Arc::new(engine).run().await.unwrap();
+    Arc::new(engine)
+        .run(Input::None, &Cx::default())
+        .await
+        .unwrap();
 
     for _ in 0..100 {
         if OUT.lock().unwrap().as_slice() == b"helloexample.com" {

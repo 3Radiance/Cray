@@ -240,7 +240,10 @@ fn build_err(toml: &str) -> String {
 
 async fn run(toml: &str) {
     let engine = build_one(toml, &reg());
-    Arc::new(engine).run().await.unwrap();
+    Arc::new(engine)
+        .run(Input::None, &Cx::default())
+        .await
+        .unwrap();
 }
 
 /// Connections are driven in a spawned task, so run() may return before the
