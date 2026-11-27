@@ -100,7 +100,8 @@ Role follows position, there is no client/server switch. Inbound layers listen a
 | `auth` | Frame authentication: an HMAC-SHA256 tag over every record, one shared key, no handshake; see [docs/eng/auth.md](docs/eng/auth.md). | Same (identical key on both ends). |
 | `vless` | Protocol: wraps the stream into VLESS framing — a UUID-authenticated header (TCP command), the target address, then the payload. | Protocol: unwraps VLESS framing, verifies the UUID, dials the target and pipes the two ends together. |
 | `pipe` | Same | Local protocol for testing and a local transparent proxy without a server: no config; reads the target address from the context (`ConnectRequest`, provided e.g. by `http-proxy`), dials it through the outbound chain (`Dialer`) and pipes the two ends together until EOF. Requires both of those keys from `Cx`, nothing else. |
-| `dispatch` | Inbound only (`Ports::INIT`): starts the chain with `tag = "..."` in the background and passes the input through untouched (`Output::Skip`). The tag is resolved once at build time, so an unknown tag fails fast at startup. | — |
+| `dispatch` | Inbound only (`Ports::INIT`): starts the chains with `tags = [...]` in the background and passes the input through untouched (`Output::Skip`). Tags are resolved once at build time, so an unknown tag fails fast at startup. | — |
+| `router` | Test-only for now (`Ports::WRAP`, `tag = "..."`): hands the stream to the tagged half-chain and returns its other end. Real rule-based routing will grow on top of it. | Test-only for now (`Ports::WRAP`, `tag = "..."`): hands the stream plus the parent `Dialer` to the tagged half-chain and consumes it. Real rule-based routing will grow on top of it. |
 
 > ⚠️ **Where to put `INIT` layers (`dispatch` included).** An `INIT` layer placed at the very top of inbound — before the listener (`tcp`/`unix`) — runs once at startup. The same layer placed after the source runs once per accepted connection. So if it must fire once (start a tagged chain a single time), put `dispatch` first; in the middle of the chain it would spawn a new copy of the target chain per connection.
 
@@ -254,7 +255,7 @@ The modes, the `id` and `seq` header markers and the notes on running behind a C
 
 ### Multiple chains with `dispatch`
 
-`main` can start other chains by tag. All non-`main` chains are built at startup; `dispatch` (inbound only) looks the `tag` up once at build time and spawns that chain in the background when it fires.
+`main` can start other chains by tag. All non-`main` chains are built at startup; `dispatch` (inbound only) looks the `tags` up once at build time and spawns those chains in the background when it fires.
 
 ```toml
 [[chains]]
@@ -263,7 +264,7 @@ name = "main"
 # dispatch first = runs once at startup; after tcp = once per connection
 [[chains.inbound.layers]]
 type = "dispatch"
-tag = "worker"
+tags = ["worker"]
 
 [[chains.inbound.layers]]
 type = "tcp"
@@ -292,7 +293,11 @@ uuid = "11111111-1111-4111-8111-111111111111"
 type = "tcp"
 ```
 
-Rules: `main` matches case-insensitively and must not have a `tag`; every other chain must have a unique `tag` (lookup is lowercased). An unknown `tag` in `dispatch` fails the build at startup, not per connection.
+Rules: `main` matches case-insensitively and must not have a `tag`; every other chain must have a unique `tag` (lookup is lowercased). An unknown `tag` in `dispatch` fails the build at startup, not per connection. `dispatch` takes a list: `tags = ["a", "b"]` starts every listed chain.
+
+### Half-chains for the `router`
+
+The `router` is currently a test-only handoff: real rule-based routing (which leg to steer a connection to) will be built on top of it. For that the target is not a full chain but a half: an **inbound half** takes the handed stream plus the parent `Dialer` from the context, an **outbound half** brings its own dialer and hands back a stream. Halves are built with `Engine::build_leg` and covered by tests in `layers/tests/router.rs`.
 
 ---
 
