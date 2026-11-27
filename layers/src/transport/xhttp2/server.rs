@@ -142,7 +142,7 @@ async fn on_get(
     let pair = get_or_gen_pair(&sid);
     let mut guard = pair.state.lock().await;
 
-    let Ok(r) = build_response(&*cfg, &Method::GET, &sid) else {
+    let Ok(r) = build_response(&cfg, &Method::GET, &sid) else {
         return;
     };
 
@@ -174,7 +174,7 @@ async fn on_get(
             *guard = Pair::Get(x);
             drop(guard);
         }
-        Pair::Done => return,
+        Pair::Done => (),
     }
 }
 
@@ -188,7 +188,7 @@ async fn on_post(
 ) {
     let pair = get_or_gen_pair(&sid);
     let mut guard = pair.state.lock().await;
-    let Ok(r) = build_response(&*cfg, &method, &sid) else {
+    let Ok(r) = build_response(&cfg, &method, &sid) else {
         return;
     };
 
@@ -222,7 +222,7 @@ async fn on_post(
             *guard = Pair::Post(x);
             drop(guard);
         }
-        Pair::Done => return,
+        Pair::Done => (),
     }
 }
 
@@ -239,6 +239,12 @@ impl PairEntry {
             state: Mutex::new(Pair::Waiting),
             done: AtomicBool::new(false),
         }
+    }
+}
+
+impl Default for PairEntry {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -357,6 +363,12 @@ impl Session {
             last_used: AtomicU64::new(0),
             get_attached: AtomicBool::new(false),
         }
+    }
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

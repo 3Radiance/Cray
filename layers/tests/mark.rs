@@ -6,8 +6,8 @@ use std::net::SocketAddr;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::sync::Arc;
 
-use cray_layers::tun::TunProtect;
-use cray_layers::tun_tcp::{SocketProtect, clear_protect, get_protect, set_protect};
+use cray_layers::tcp::TunProtect;
+use cray_layers::tcp::{SocketProtect, clear_protect, get_protect, set_protect};
 
 fn tcp_socket() -> tokio::net::TcpSocket {
     let sock = tokio::net::TcpSocket::new_v4().expect("new socket");

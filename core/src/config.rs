@@ -47,10 +47,10 @@ impl AppConfig {
 
     pub fn parse(text: &str) -> Result<Self> {
         // New format: [[chains]] with name/inbound/outbound.
-        if let Ok(cfg) = toml::from_str::<Self>(text) {
-            if !cfg.chains.is_empty() {
-                return Ok(cfg);
-            }
+        if let Ok(cfg) = toml::from_str::<Self>(text)
+            && !cfg.chains.is_empty()
+        {
+            return Ok(cfg);
         }
         // Legacy fallback: flat { inbound, outbound } = single "main" chain.
         #[derive(Deserialize)]

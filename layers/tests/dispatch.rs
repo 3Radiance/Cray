@@ -4,11 +4,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
-static TEST_MU: Mutex<()> = Mutex::new(());
+static TEST_MU: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static BG_HIT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn lock_mu() -> std::sync::MutexGuard<'static, ()> {
-    TEST_MU.lock().unwrap_or_else(|e| e.into_inner())
+fn lock_mu() -> tokio::sync::MutexGuard<'static, ()> {
+    TEST_MU.blocking_lock()
+}
+
+async fn lock_mu_async() -> tokio::sync::MutexGuard<'static, ()> {
+    TEST_MU.lock().await
 }
 
 struct OneShot(Option<BoxedStream>);
@@ -211,7 +215,7 @@ type = "fakedial"
 
 #[tokio::test]
 async fn dispatch_spawns_tagged_chain() {
-    let _g = lock_mu();
+    let _g = lock_mu_async().await;
     BG_HIT.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let cfg = AppConfig::parse(&bg_ok()).unwrap();
     let main: Arc<Engine> = build_chains(&cfg, &reg()).unwrap();
@@ -231,7 +235,7 @@ async fn dispatch_spawns_tagged_chain() {
 
 #[tokio::test]
 async fn dispatch_spawns_several_tagged_chains() {
-    let _g = lock_mu();
+    let _g = lock_mu_async().await;
     BG_HIT.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let toml = r#"
 [[chains]]
@@ -270,11 +274,17 @@ type = "fakedial"
     let main: Arc<Engine> = build_chains(&cfg, &reg()).unwrap();
     main.run(Input::None, &Cx::default()).await.unwrap();
     for _ in 0..200 {
-        let hit = BG_HIT.lock().unwrap_or_else(|e| e.into_inner());
-        if hit.contains(&"w1-ran".to_owned()) && hit.contains(&"w2-ran".to_owned()) {
+        let done = BG_HIT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&"w1-ran".to_owned())
+            && BG_HIT
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&"w2-ran".to_owned());
+        if done {
             return;
         }
-        drop(hit);
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("both chains must run, got {:?}", BG_HIT.lock().unwrap());

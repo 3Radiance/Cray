@@ -84,12 +84,12 @@ impl Layer for Vless {
 }
 
 impl Vless {
-    async fn client<'a, C, W>(
+    async fn client<C, W>(
         &self,
         mut plain: C,
         mut wire: W,
         t: &ConnectRequest,
-        _cx: &'a Cx,
+        _cx: &Cx,
     ) -> Result<()>
     where
         C: AsyncRead + AsyncWrite + Unpin + Send + Sync,
@@ -108,7 +108,7 @@ impl Vless {
         Ok(())
     }
 
-    async fn server<'a, W>(&self, mut wire: W, dialer: &Dialer, cx: &'a Cx) -> Result<()>
+    async fn server<W>(&self, mut wire: W, dialer: &Dialer, cx: &Cx) -> Result<()>
     where
         W: AsyncRead + AsyncWrite + Unpin + Send + Sync,
     {

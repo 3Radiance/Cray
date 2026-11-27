@@ -5,11 +5,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
-static TEST_MU: Mutex<()> = Mutex::new(());
+static TEST_MU: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static LEG_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn lock_mu() -> std::sync::MutexGuard<'static, ()> {
-    TEST_MU.lock().unwrap_or_else(|e| e.into_inner())
+fn lock_mu() -> tokio::sync::MutexGuard<'static, ()> {
+    TEST_MU.blocking_lock()
+}
+
+async fn lock_mu_async() -> tokio::sync::MutexGuard<'static, ()> {
+    TEST_MU.lock().await
 }
 
 fn leg_log() -> Vec<String> {
@@ -283,7 +287,7 @@ fn leg_terminal_must_take_a_stream() {
 
 #[tokio::test]
 async fn inbound_leg_uses_runtime_dialer() {
-    let _g = lock_mu();
+    let _g = lock_mu_async().await;
     clear_state();
     let eng = Arc::new(Engine::build_leg(&inbound_conf(&["pass", "legterm"]), &reg()).unwrap());
 
@@ -299,7 +303,7 @@ async fn inbound_leg_uses_runtime_dialer() {
 
 #[tokio::test]
 async fn outbound_leg_dials_through_own_dialer() {
-    let _g = lock_mu();
+    let _g = lock_mu_async().await;
     clear_state();
     let eng =
         Arc::new(Engine::build_leg(&outbound_conf(&["fakedial", "outterm"]), &reg()).unwrap());
@@ -320,7 +324,7 @@ async fn outbound_leg_dials_through_own_dialer() {
 
 #[tokio::test]
 async fn router_inbound_spawns_leg_with_parent_dialer() {
-    let _g = lock_mu();
+    let _g = lock_mu_async().await;
     clear_state();
     let leg = Arc::new(Engine::build_leg(&inbound_conf(&["pass", "legterm"]), &reg()).unwrap());
     TAG.insert("leg-in".to_owned(), leg);
@@ -356,7 +360,7 @@ async fn router_inbound_spawns_leg_with_parent_dialer() {
 
 #[tokio::test]
 async fn router_outbound_returns_leg_stream() {
-    let _g = lock_mu();
+    let _g = lock_mu_async().await;
     clear_state();
     let leg =
         Arc::new(Engine::build_leg(&outbound_conf(&["fakedial", "outterm"]), &reg()).unwrap());

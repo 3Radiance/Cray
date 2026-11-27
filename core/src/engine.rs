@@ -317,7 +317,7 @@ impl Engine {
             });
         }
 
-        return Err(anyhow!("Chain: {}, dont have layers", cfg.name));
+        Err(anyhow!("Chain: {}, dont have layers", cfg.name))
     }
 }
 
@@ -333,8 +333,10 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
                 _ => bail!("terminal layer '{}' must give Done", eng.terminal.name),
             };
         } else {
-            let head = eng.head.as_ref().unwrap();
-            let head_stages = eng.head_stages.as_ref().unwrap();
+            let (Some(head), Some(head_stages)) = (eng.head.as_ref(), eng.head_stages.as_ref())
+            else {
+                unreachable!("checked above")
+            };
             let Some(e) = head.entries.get(i) else {
                 let mut input = input;
                 for st in head_stages {

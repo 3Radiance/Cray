@@ -1,5 +1,4 @@
 use cray_core::{Factory, Registry};
-use inventory;
 use serde::Deserialize;
 
 pub(crate) fn deserialize_from_str<'de, T, D>(deserializer: D) -> Result<T, D::Error>
@@ -33,7 +32,6 @@ pub mod router;
 pub mod tcp;
 pub mod transport;
 pub mod tun;
-pub mod tun_tcp;
 pub mod unix;
 pub mod wrappers;
 
@@ -53,7 +51,7 @@ pub fn register_all(r: &mut Registry) {
 #[macro_export]
 macro_rules! submit_layer {
     ($name:expr, $factory:expr) => {
-        $crate::inventory::submit!($crate::LayerEntry {
+        inventory::submit!($crate::LayerEntry {
             name: $name,
             factory: $factory,
         });

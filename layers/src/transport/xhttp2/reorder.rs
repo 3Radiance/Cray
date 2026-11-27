@@ -22,7 +22,7 @@ impl Reorder {
             next: 0,
             fin: None,
             pending: HashMap::new(),
-            buf: Vec::with_capacity(24),
+            buf: Vec::with_capacity(100),
         }
     }
 
@@ -43,10 +43,10 @@ impl Reorder {
             }
         }
 
-        if let Some(f) = self.fin {
-            if seq > f {
-                return Err(InvalidSeq);
-            }
+        if let Some(f) = self.fin
+            && seq > f
+        {
+            return Err(InvalidSeq);
         }
 
         match seq {
@@ -57,7 +57,7 @@ impl Reorder {
                     self.next += 1;
                     self.buf.push(b);
                 }
-                return Ok(());
+                Ok(())
             }
             seq if seq > self.next => {
                 match self.pending.entry(seq) {
@@ -66,9 +66,15 @@ impl Reorder {
                     }
                     Entry::Vacant(slot) => slot.insert(buf),
                 };
-                return Ok(());
+                Ok(())
             }
-            _ => return Err(InvalidSeq),
+            _ => Err(InvalidSeq),
         }
+    }
+}
+
+impl Default for Reorder {
+    fn default() -> Self {
+        Self::new()
     }
 }

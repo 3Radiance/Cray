@@ -33,7 +33,6 @@ struct TlsCfg {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-
 struct TlsLayer {
     sni: String,
     cert: String,
