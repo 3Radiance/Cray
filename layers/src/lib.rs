@@ -29,6 +29,7 @@ pub mod fingerprint;
 pub mod profiles;
 pub mod protocol;
 pub mod proxy;
+pub mod router;
 pub mod tcp;
 pub mod transport;
 pub mod tun;

@@ -1,0 +1,77 @@
+use crate::submit_layer;
+use anyhow::{Result, anyhow};
+use cray_core::{BoxFuture, BuildCx, Cx, Dialer, Input, Layer, Output, Ports, Side, TAG};
+use cray_core::{Engine, log_tag};
+use serde::Deserialize;
+use std::sync::Arc;
+
+submit_layer!("router", build);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RouterCfg {
+    tag: String,
+}
+
+struct Router {
+    eng: Arc<Engine>,
+    side: Side,
+}
+
+impl Layer for Router {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+
+    fn call<'a>(&'a self, input: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            match self.side {
+                Side::Inbound => {
+                    let eng = self.eng.clone();
+                    let dialer: &Dialer = cx
+                        .get::<Dialer>()
+                        .ok_or_else(|| anyhow!("no Dialer in Cx"))?;
+
+                    let inp = input;
+                    let mut cx = cx.clone();
+                    let dial = dialer.clone();
+                    cx.put(dial);
+                    tokio::spawn(async move {
+                        if let Err(e) = eng.run(inp, &cx).await {
+                            log_tag!(error, "INIT", "Error chain: {}", e)
+                        }
+                    });
+
+                    Ok(Output::Consumed)
+                }
+                Side::Outbound => {
+                    let eng = self.eng.clone();
+                    let (a, b) = tokio::io::duplex(32 * 1024);
+                    let inp = Input::Stream(Box::pin(b));
+                    let cx = cx.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = eng.run(inp, &cx).await {
+                            log_tag!(error, "INIT", "Error chain: {}", e)
+                        }
+                    });
+
+                    Ok(Output::Stream(Box::pin(a)))
+                }
+            }
+        })
+    }
+}
+
+pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
+    let cfg: RouterCfg = params.clone().try_into()?;
+
+    let eng: Arc<Engine> = TAG
+        .get(&cfg.tag.to_lowercase())
+        .map(|r| r.value().clone())
+        .ok_or_else(|| anyhow!("unknown tag '{}'", cfg.tag))?;
+
+    Ok(Box::new(Router {
+        eng,
+        side: bcx.side,
+    }))
+}

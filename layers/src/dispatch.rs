@@ -11,11 +11,11 @@ submit_layer!("dispatch", build);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DispatchCfg {
-    tag: String,
+    tags: Vec<String>,
 }
 
 struct Dispatch {
-    eng: Arc<Engine>,
+    engs: Vec<Arc<Engine>>,
 }
 
 impl Layer for Dispatch {
@@ -25,12 +25,14 @@ impl Layer for Dispatch {
 
     fn call<'a>(&'a self, input: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
         Box::pin(async move {
-            let eng = self.eng.clone();
-            tokio::spawn(async move {
-                if let Err(e) = eng.run().await {
-                    log_tag!(error, "INIT", "Error chain: {}", e)
-                }
-            });
+            let engs = self.engs.clone();
+            for eng in engs {
+                tokio::spawn(async move {
+                    if let Err(e) = eng.run(Input::None, &Cx::default()).await {
+                        log_tag!(error, "INIT", "Error chain: {}", e)
+                    }
+                });
+            }
             Ok(Output::Skip(input))
         })
     }
@@ -41,9 +43,14 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     if bcx.side == Side::Outbound {
         bail!("Dispatch only in inbound");
     }
-    let eng: Arc<Engine> = TAG
-        .get(&cfg.tag.to_lowercase())
-        .map(|r| r.value().clone())
-        .ok_or_else(|| anyhow!("unknown tag '{}'", cfg.tag))?;
-    Ok(Box::new(Dispatch { eng }))
+    let mut engs: Vec<Arc<Engine>> = Vec::new();
+    for tag in cfg.tags {
+        let eng: Arc<Engine> = TAG
+            .get(&tag.to_lowercase())
+            .map(|r| r.value().clone())
+            .ok_or_else(|| anyhow!("unknown tag '{}'", tag))?;
+        engs.push(eng);
+    }
+
+    Ok(Box::new(Dispatch { engs }))
 }
