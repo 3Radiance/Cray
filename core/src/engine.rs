@@ -63,7 +63,7 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
     if main.tag.is_some() {
         bail!("Main chain dont need tag remove this")
     }
-    if main.inbound.is_none() && main.outbound.is_none() {
+    if main.inbound.is_none() || main.outbound.is_none() {
         bail!("Main chain need inbound and outbound")
     }
 
@@ -73,7 +73,7 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
         if chain.name.eq_ignore_ascii_case("main") {
             continue;
         }
-        if chain.inbound.is_none() && chain.outbound.is_none() {
+        if chain.inbound.is_none() || chain.outbound.is_none() {
             if let Some(tag) = &chain.tag {
                 let key = tag.to_lowercase();
                 if TAG.contains_key(&key) {
