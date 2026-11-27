@@ -48,7 +48,7 @@ impl Layer for Term {
     }
 }
 
-struct BgTerm;
+struct BgTerm(&'static str);
 impl Layer for BgTerm {
     fn ports(&self) -> Ports {
         Ports::TERMINAL
@@ -61,7 +61,7 @@ impl Layer for BgTerm {
             BG_HIT
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push("bg-ran".to_owned());
+                .push(self.0.to_owned());
             Ok(Output::Done)
         })
     }
@@ -90,7 +90,9 @@ fn reg() -> Registry {
     let mut r = Registry::new();
     r.add("src", |_, _| b(Src));
     r.add("term", |_, _| b(Term));
-    r.add("bgterm", |_, _| b(BgTerm));
+    r.add("bgterm", |_, _| b(BgTerm("bg-ran")));
+    r.add("bgterm1", |_, _| b(BgTerm("w1-ran")));
+    r.add("bgterm2", |_, _| b(BgTerm("w2-ran")));
     r.add("fakedial", |_, _| b(FakeDial));
     r.add("dispatch", cray_layers::dispatch::build);
     r
@@ -104,7 +106,7 @@ name = "main"
 type = "src"
 [[chains.inbound.layers]]
 type = "dispatch"
-tag = "bg"
+tags = ["bg"]
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
@@ -140,7 +142,7 @@ name = "main"
 type = "src"
 [[chains.inbound.layers]]
 type = "dispatch"
-tag = "nope"
+tags = ["nope"]
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
@@ -166,7 +168,7 @@ type = "term"
 type = "fakedial"
 [[chains.outbound.layers]]
 type = "dispatch"
-tag = "bg"
+tags = ["bg"]
 "#;
     let cfg = AppConfig::parse(toml).unwrap();
     // outbound dispatch is rejected by the layer itself (side check),
@@ -186,7 +188,7 @@ name = "MAIN"
 type = "src"
 [[chains.inbound.layers]]
 type = "dispatch"
-tag = "BG"
+tags = ["BG"]
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
@@ -213,7 +215,7 @@ async fn dispatch_spawns_tagged_chain() {
     BG_HIT.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let cfg = AppConfig::parse(&bg_ok()).unwrap();
     let main: Arc<Engine> = build_chains(&cfg, &reg()).unwrap();
-    main.run().await.unwrap();
+    main.run(Input::None, &Cx::default()).await.unwrap();
     for _ in 0..200 {
         if BG_HIT
             .lock()
@@ -225,4 +227,55 @@ async fn dispatch_spawns_tagged_chain() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("bg chain never ran");
+}
+
+#[tokio::test]
+async fn dispatch_spawns_several_tagged_chains() {
+    let _g = lock_mu();
+    BG_HIT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let toml = r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "dispatch"
+tags = ["w1", "w2"]
+[[chains.inbound.layers]]
+type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
+
+[[chains]]
+name = "worker1"
+tag = "w1"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "bgterm1"
+[[chains.outbound.layers]]
+type = "fakedial"
+
+[[chains]]
+name = "worker2"
+tag = "w2"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "bgterm2"
+[[chains.outbound.layers]]
+type = "fakedial"
+"#;
+    let cfg = AppConfig::parse(toml).unwrap();
+    let main: Arc<Engine> = build_chains(&cfg, &reg()).unwrap();
+    main.run(Input::None, &Cx::default()).await.unwrap();
+    for _ in 0..200 {
+        let hit = BG_HIT.lock().unwrap_or_else(|e| e.into_inner());
+        if hit.contains(&"w1-ran".to_owned()) && hit.contains(&"w2-ran".to_owned()) {
+            return;
+        }
+        drop(hit);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("both chains must run, got {:?}", BG_HIT.lock().unwrap());
 }
