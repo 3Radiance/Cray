@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use cray_core::{
     BoxFuture, BuildCx, ConnectRequest, Cx, Dialer, Input, Key, Layer, Output, Ports, key,
 };
@@ -19,7 +19,7 @@ pub fn build(params: &toml::Table, _bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     if let Some(c) = cfg.cr {
         Ok(Box::new(Pipe { cr: c }))
     } else {
-        Ok(Box::new(Pipe { cr: false }))
+        bail!("Pipe need flag cr true or false this is need ConnectRequest or no")
     }
 }
 
@@ -46,10 +46,8 @@ impl Layer for Pipe {
                 .get::<Dialer>()
                 .ok_or_else(|| anyhow!("Dialer dont have"))?;
             let cr = if self.cr {
-                let con = cx
-                    .get::<ConnectRequest>()
-                    .ok_or_else(|| anyhow!("ConnectRequest dont have"))?;
-                con
+                cx.get::<ConnectRequest>()
+                    .ok_or_else(|| anyhow!("ConnectRequest dont have"))?
             } else {
                 &ConnectRequest {
                     addr: String::new(),
