@@ -29,11 +29,11 @@ impl Incoming for UnixIncoming {
             loop {
                 match self.listener.accept().await {
                     Ok((s, peer)) => {
-                        log_tag!(debug, "INB", "Accepted Unix connection from {:?}", peer);
+                        log_tag!(info, "UNIX", "Accepted Unix connection from {:?}", peer);
                         return Some(Box::pin(s) as BoxedStream);
                     }
                     Err(e) => {
-                        log_tag!(warn, "INB", "accept failed: {}", e);
+                        log_tag!(warn, "UNIX", "accept failed: {}", e);
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                 }
@@ -64,10 +64,11 @@ impl Layer for Unix {
                 Side::Inbound => {
                     let _ = std::fs::remove_file(&self.addr);
                     let listener = tokio::net::UnixListener::bind(&self.addr)?;
-                    log_tag!(info, "INB", "Listening on {}", self.addr);
+                    log_tag!(info, "UNIX", "Listening on {}", self.addr);
                     Ok(Output::Streams(Box::new(UnixIncoming { listener })))
                 }
                 Side::Outbound => {
+                    log_tag!(info, "UNIX", "Dialing {}", self.addr);
                     let s = tokio::net::UnixStream::connect(&self.addr).await?;
                     Ok(Output::Stream(Box::pin(s)))
                 }

@@ -61,12 +61,12 @@ impl Layer for HTTPConnect {
                 Side::Inbound => {
                     let mut s = input.stream()?;
                     let cr = self.server(&mut s).await?;
-                    log_tag!(debug, "HTTP", "CONNECT {}:{}", cr.addr, cr.port);
+                    log_tag!(info, "HTTP-PROXY", "CONNECT {}:{}", cr.addr, cr.port);
                     cx.put(cr);
                     Ok(Output::Stream(s))
                 }
                 Side::Outbound => {
-                    log_tag!(debug, "HTTP", "CONNECT via proxy to {}", self.addr);
+                    log_tag!(debug, "HTTP-PROXY", "CONNECT via proxy to {}", self.addr);
                     let mut s = input.stream()?;
                     self.client(&mut s, &self.addr).await?;
                     Ok(Output::Stream(s))

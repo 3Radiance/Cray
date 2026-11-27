@@ -96,7 +96,7 @@ impl Vless {
         W: AsyncRead + AsyncWrite + Unpin + Send + Sync,
     {
         log_tag!(
-            debug,
+            info,
             "VLESS",
             "Client VLESS relay started for target {}:{}",
             t.addr,
@@ -112,9 +112,9 @@ impl Vless {
     where
         W: AsyncRead + AsyncWrite + Unpin + Send + Sync,
     {
-        log_tag!(debug, "VLESS", "Server VLESS relay started");
+        log_tag!(info, "VLESS", "Server VLESS relay started");
         let req = handshake::server_handshake(&self.uuid, &mut wire).await?;
-        log_tag!(debug, "VLESS", "Parsed upstream target: {:?}", req);
+        log_tag!(info, "VLESS", "Parsed upstream target: {:?}", req);
 
         let mut plain = dialer.dial_to(cx, req).await?;
 

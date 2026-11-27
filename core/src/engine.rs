@@ -80,6 +80,13 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
                     bail!("duplicate tag '{tag}'");
                 }
                 let eng = Engine::build_leg(chain, reg)?;
+                log_tag!(
+                    info,
+                    "CHAIN",
+                    "registered leg '{}' with tag '{}'",
+                    chain.name,
+                    tag
+                );
                 TAG.insert(key, Arc::new(eng));
             } else {
                 bail!("Chain: {}, need tag", chain.name)
@@ -93,13 +100,28 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
                 bail!("duplicate tag '{tag}'");
             }
             let eng = Engine::build(chain, reg)?;
+            log_tag!(
+                info,
+                "CHAIN",
+                "registered chain '{}' with tag '{}'",
+                chain.name,
+                tag
+            );
             TAG.insert(key, Arc::new(eng));
         } else {
             bail!("Chain: {}, need tag", chain.name)
         }
     }
 
-    Ok(Arc::new(Engine::build(main, reg)?))
+    let main_built = Engine::build(main, reg)?;
+    log_tag!(
+        info,
+        "CHAIN",
+        "built chain 'main' ({} inbound, {} outbound layers)",
+        main.inbound.as_ref().map_or(0, |c| c.layers.len()),
+        main.outbound.as_ref().map_or(0, |c| c.layers.len())
+    );
+    Ok(Arc::new(main_built))
 }
 
 impl Engine {

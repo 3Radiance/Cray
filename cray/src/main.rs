@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use clap::Parser;
-use cray_core::{AppConfig, Cx, Input, Registry, build_chains};
+use cray_core::{AppConfig, Cx, Input, Registry, build_chains, log_tag};
 
 #[derive(Parser)]
 struct Args {
@@ -62,5 +62,14 @@ async fn main() -> Result<()> {
         };
     }
 
-    built?.1.run(Input::None, &Cx::default()).await
+    let (cfg, engine) = built?;
+    let tags: Vec<&str> = cfg.chains.iter().filter_map(|c| c.tag.as_deref()).collect();
+    log_tag!(
+        info,
+        "MAIN",
+        "starting with {} chain(s), tags: {:?}",
+        cfg.chains.len(),
+        tags
+    );
+    engine.run(Input::None, &Cx::default()).await
 }

@@ -1,4 +1,5 @@
 use anyhow::{Result, anyhow, bail};
+use cray_core::log_tag;
 use cray_core::{
     BoxFuture, BuildCx, ConnectRequest, Cx, Dialer, Input, Key, Layer, Output, Ports, key,
 };
@@ -46,9 +47,13 @@ impl Layer for Pipe {
                 .get::<Dialer>()
                 .ok_or_else(|| anyhow!("Dialer dont have"))?;
             let cr = if self.cr {
-                cx.get::<ConnectRequest>()
-                    .ok_or_else(|| anyhow!("ConnectRequest dont have"))?
+                let con = cx
+                    .get::<ConnectRequest>()
+                    .ok_or_else(|| anyhow!("ConnectRequest dont have"))?;
+                log_tag!(info, "PIPE", "Piping to {}:{}", con.addr, con.port);
+                con
             } else {
+                log_tag!(debug, "PIPE", "Piping with empty target (cr = false)");
                 &ConnectRequest {
                     addr: String::new(),
                     port: 0,

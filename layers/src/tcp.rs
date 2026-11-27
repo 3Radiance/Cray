@@ -37,6 +37,7 @@ pub trait SocketProtect: Send + Sync {
 }
 
 async fn connect_protected(target: &str) -> Result<tokio::net::TcpStream> {
+    log_tag!(info, "TCP", "Dialing {} (protected)", target);
     let mut addrs = lookup_host(target).await?;
     let adr = addrs
         .next()
@@ -80,11 +81,11 @@ impl Incoming for TcpIncoming {
                 match self.listener.accept().await {
                     Ok((s, peer)) => {
                         let _ = s.set_nodelay(true);
-                        log_tag!(debug, "INB", "Accepted TCP connection from {}", peer);
+                        log_tag!(info, "TCP", "Accepted TCP connection from {}", peer);
                         return Some(Box::pin(s) as BoxedStream);
                     }
                     Err(e) => {
-                        log_tag!(warn, "INB", "accept failed: {}", e);
+                        log_tag!(warn, "TCP", "accept failed: {}", e);
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                 }
@@ -118,7 +119,7 @@ impl Layer for Tcp {
                 Side::Inbound => {
                     let addr = self.addr.clone().expect("checked at build");
                     let listener = tokio::net::TcpListener::bind(&addr).await?;
-                    log_tag!(info, "INB", "Listening on {}", addr);
+                    log_tag!(info, "TCP", "Listening on {}", addr);
                     Ok(Output::Streams(Box::new(TcpIncoming { listener })))
                 }
                 Side::Outbound => {
@@ -135,11 +136,13 @@ impl Layer for Tcp {
                         return Ok(Output::Stream(Box::pin(s)));
                     }
                     let s = if let Some(fixed) = &self.addr {
+                        log_tag!(info, "TCP", "Dialing {}", fixed);
                         tokio::net::TcpStream::connect(fixed).await?
                     } else {
                         let t = cx
                             .get::<ConnectRequest>()
                             .ok_or_else(|| anyhow::anyhow!("no ConnectRequest in Cx"))?;
+                        log_tag!(info, "TCP", "Dialing {}:{}", t.addr, t.port);
                         tokio::net::TcpStream::connect((t.addr.as_str(), t.port)).await?
                     };
                     s.set_nodelay(true)?;

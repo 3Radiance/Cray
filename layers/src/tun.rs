@@ -1,4 +1,5 @@
 use anyhow::{Result, anyhow, bail};
+use cray_core::log_tag;
 use cray_core::{BoxFuture, BuildCx, Cx, Input, Layer, Output, Ports, Side};
 use serde::Deserialize;
 use std::net::IpAddr;
@@ -113,6 +114,15 @@ impl Layer for Tun {
                         .address(self.address.unwrap(), self.prefix.unwrap())
                         .mtu(self.mtu.unwrap())
                         .build()?;
+                    log_tag!(
+                        info,
+                        "TUN",
+                        "Device '{}' up ({}/{}, mtu {})",
+                        self.name.as_deref().unwrap(),
+                        self.address.unwrap(),
+                        self.prefix.unwrap(),
+                        self.mtu.unwrap()
+                    );
 
                     Ok(Output::Stream(Box::pin(tun.pop().unwrap())))
                 }
@@ -121,6 +131,7 @@ impl Layer for Tun {
                     if tun.is_none() {
                         return Err(anyhow!("Tun fd is none"));
                     }
+                    log_tag!(info, "TUN", "Using external TUN fd");
                     let tun = tun.unwrap();
                     let asynctun = TunQueue::new(tun)?;
                     Ok(Output::Stream(Box::pin(asynctun)))

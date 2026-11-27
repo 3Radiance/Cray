@@ -16,6 +16,7 @@ struct DispatchCfg {
 
 struct Dispatch {
     engs: Vec<Arc<Engine>>,
+    tags: Vec<String>,
 }
 
 impl Layer for Dispatch {
@@ -26,10 +27,17 @@ impl Layer for Dispatch {
     fn call<'a>(&'a self, input: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
         Box::pin(async move {
             let engs = self.engs.clone();
+            log_tag!(
+                info,
+                "DISPATCH",
+                "Dispatching to {} chain(s): {:?}",
+                engs.len(),
+                self.tags
+            );
             for eng in engs {
                 tokio::spawn(async move {
                     if let Err(e) = eng.run(Input::None, &Cx::default()).await {
-                        log_tag!(error, "INIT", "Error chain: {}", e)
+                        log_tag!(error, "DISPATCH", "Error chain: {}", e)
                     }
                 });
             }
@@ -44,13 +52,15 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
         bail!("Dispatch only in inbound");
     }
     let mut engs: Vec<Arc<Engine>> = Vec::new();
+    let mut tags: Vec<String> = Vec::new();
     for tag in cfg.tags {
         let eng: Arc<Engine> = TAG
             .get(&tag.to_lowercase())
             .map(|r| r.value().clone())
             .ok_or_else(|| anyhow!("unknown tag '{}'", tag))?;
         engs.push(eng);
+        tags.push(tag);
     }
 
-    Ok(Box::new(Dispatch { engs }))
+    Ok(Box::new(Dispatch { engs, tags }))
 }

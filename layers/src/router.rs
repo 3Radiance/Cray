@@ -16,6 +16,7 @@ struct RouterCfg {
 struct Router {
     eng: Arc<Engine>,
     side: Side,
+    tag: String,
 }
 
 impl Layer for Router {
@@ -36,9 +37,10 @@ impl Layer for Router {
                     let mut cx = cx.clone();
                     let dial = dialer.clone();
                     cx.put(dial);
+                    log_tag!(info, "ROUTER", "Handing stream to leg '{}'", self.tag);
                     tokio::spawn(async move {
                         if let Err(e) = eng.run(inp, &cx).await {
-                            log_tag!(error, "INIT", "Error chain: {}", e)
+                            log_tag!(error, "ROUTER", "Error chain: {}", e)
                         }
                     });
 
@@ -49,9 +51,10 @@ impl Layer for Router {
                     let (a, b) = tokio::io::duplex(32 * 1024);
                     let inp = Input::Stream(Box::pin(b));
                     let cx = cx.clone();
+                    log_tag!(info, "ROUTER", "Spawning leg '{}' for dial", self.tag);
                     tokio::spawn(async move {
                         if let Err(e) = eng.run(inp, &cx).await {
-                            log_tag!(error, "INIT", "Error chain: {}", e)
+                            log_tag!(error, "ROUTER", "Error chain: {}", e)
                         }
                     });
 
@@ -73,5 +76,6 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     Ok(Box::new(Router {
         eng,
         side: bcx.side,
+        tag: cfg.tag,
     }))
 }

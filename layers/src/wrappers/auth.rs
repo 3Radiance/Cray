@@ -1,5 +1,6 @@
 use crate::crypto::hmac::{self, parse_key};
 use anyhow::Result;
+use cray_core::log_tag;
 use cray_core::{BoxFuture, BoxedStream, BuildCx, Cx, Input, Layer, Output, Ports};
 use serde::Deserialize;
 use std::cmp::min;
@@ -135,6 +136,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for AuthStream<S> {
                     }
                     let len = u16::from_be_bytes(this.hdr[32..34].try_into().unwrap()) as usize;
                     if len > MAX_FRAME_BODY {
+                        log_tag!(warn, "AUTH", "frame too large: {}", len);
                         return Poll::Ready(Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "auth: frame too large",
@@ -147,6 +149,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for AuthStream<S> {
                 ReadState::Payload { left } => {
                     if left == 0 {
                         if hmac::verify(&this.key, &this.frame, &this.hdr[0..32]).is_err() {
+                            log_tag!(warn, "AUTH", "bad tag, dropping connection");
                             return Poll::Ready(Err(io::Error::new(
                                 io::ErrorKind::InvalidData,
                                 "auth: bad tag",
