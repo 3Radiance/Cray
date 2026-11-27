@@ -1,24 +1,70 @@
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use cray_core::log_tag;
 use cray_core::{
     BoxFuture, BoxedStream, BuildCx, ConnectRequest, Cx, Incoming, Input, Key, Layer, Output,
     Ports, Side, key,
 };
+use libc::c_void;
 use serde::Deserialize;
+use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, AsRawFd};
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
+use tokio::net::TcpSocket;
+use tokio::net::lookup_host;
 
 use crate::submit_layer;
 
 submit_layer!("tcp", build);
 
+pub static PROTECT: Mutex<Option<Arc<dyn SocketProtect>>> = Mutex::new(None);
+
+pub fn set_protect<T: SocketProtect + 'static>(protect: T) {
+    *PROTECT.lock().unwrap() = Some(Arc::new(protect));
+}
+
+pub fn get_protect() -> Option<Arc<dyn SocketProtect>> {
+    PROTECT.lock().unwrap().clone()
+}
+
+pub fn clear_protect() {
+    *PROTECT.lock().unwrap() = None
+}
+
+pub trait SocketProtect: Send + Sync {
+    fn protect(&self, fd: BorrowedFd<'_>) -> Result<()>;
+}
+
+async fn connect_protected(target: &str) -> Result<tokio::net::TcpStream> {
+    let mut addrs = lookup_host(target).await?;
+    let adr = addrs
+        .next()
+        .ok_or_else(|| anyhow!("no address for '{target}'"))?;
+    let socket = if adr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    if let Some(protect) = get_protect() {
+        protect.protect(socket.as_fd())?;
+    } else {
+        return Err(anyhow!("Protect dont found exit"));
+    }
+    Ok(socket.connect(adr).await?)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TcpCfg {
     addr: Option<String>,
+    protect: Option<bool>,
+    mark: Option<u32>,
 }
 
 pub struct Tcp {
     addr: Option<String>,
+    protect: Option<bool>,
     side: Side,
 }
 
@@ -75,6 +121,18 @@ impl Layer for Tcp {
                     Ok(Output::Streams(Box::new(TcpIncoming { listener })))
                 }
                 Side::Outbound => {
+                    if self.protect.unwrap_or(false) {
+                        let s = if let Some(fixed) = &self.addr {
+                            connect_protected(fixed).await?
+                        } else {
+                            let t = cx
+                                .get::<ConnectRequest>()
+                                .ok_or_else(|| anyhow::anyhow!("no ConnectRequest in Cx"))?;
+                            connect_protected(&format!("{}:{}", t.addr, t.port)).await?
+                        };
+                        s.set_nodelay(true)?;
+                        return Ok(Output::Stream(Box::pin(s)));
+                    }
                     let s = if let Some(fixed) = &self.addr {
                         tokio::net::TcpStream::connect(fixed).await?
                     } else {
@@ -96,8 +154,55 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     if bcx.side == Side::Inbound && cfg.addr.is_none() {
         bail!("tcp inbound needs 'addr'");
     }
-    Ok(Box::new(Tcp {
-        addr: cfg.addr,
-        side: bcx.side,
-    }))
+    if bcx.side == Side::Outbound && cfg.protect.is_some() {
+        if cfg.mark.is_none() {
+            bail!("failed protect mode need mark")
+        }
+        let protect = TunProtect::new(cfg.mark.unwrap());
+        set_protect(protect);
+        Ok(Box::new(Tcp {
+            addr: cfg.addr,
+            side: bcx.side,
+            protect: cfg.protect,
+        }))
+    } else {
+        Ok(Box::new(Tcp {
+            addr: cfg.addr,
+            side: bcx.side,
+            protect: None,
+        }))
+    }
+}
+
+pub struct TunProtect {
+    pub mark: u32,
+}
+
+impl TunProtect {
+    pub fn new(mark: u32) -> Self {
+        Self { mark }
+    }
+
+    pub fn set_mark(&self, fd: BorrowedFd<'_>) -> Result<()> {
+        let ret = unsafe {
+            libc::setsockopt(
+                fd.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_MARK,
+                &self.mark as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as libc::socklen_t,
+            )
+        };
+        if ret == -1 {
+            return Err(anyhow!("Failed to set mark"));
+        }
+        Ok(())
+    }
+}
+
+impl SocketProtect for TunProtect {
+    fn protect(&self, fd: BorrowedFd<'_>) -> Result<()> {
+        self.set_mark(fd)?;
+        Ok(())
+    }
 }
