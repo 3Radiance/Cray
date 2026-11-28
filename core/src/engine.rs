@@ -1,4 +1,4 @@
-use crate::api::{BoxFuture, BuildCx, ConnectRequest, Input, Output, Port, Side};
+use crate::api::{BoxFuture, BuildCx, ConnectRequest, DatagramDuplex, Input, Output, Port, Side};
 use crate::chain::{
     Chain, Entry, build_entries, check_links, check_links_leg, check_requires, feeds,
     last_stream_giver,
@@ -63,6 +63,20 @@ fn split_protocols(entries: &mut Vec<Entry>, label: &str) -> Result<Vec<Entry>> 
         "{label}: protocol layers must be contiguous at the end of the list"
     );
     Ok(protos)
+}
+
+fn make_dialer(dial: Vec<Entry>, stages: Vec<Entry>) -> Result<Dialer> {
+    let mut dialer = Dialer::Chain(Arc::new(Chain { entries: dial }));
+    for p in stages.into_iter().rev() {
+        let below = Arc::new(dialer);
+        let stage = Arc::new(p);
+        dialer = match stage.layer.ports().takes {
+            Port::Stream => Dialer::Stage { below, stage },
+            Port::Datagram => Dialer::DgramStage { below, stage },
+            other => bail!("stage '{}' takes {:?}", stage.name, other),
+        };
+    }
+    Ok(dialer)
 }
 
 pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
@@ -196,13 +210,14 @@ impl Engine {
         check_links(&head, "inbound")?;
         check_links(&dial, "outbound")?;
         let last = last_stream_giver(&head).expect("checked");
+        let next = head_stages.first().unwrap_or(&terminal);
         ensure!(
-            feeds(last.layer.ports().gives, terminal.layer.ports().takes),
-            "inbound: last layer '{}' gives {:?}, but terminal '{}' takes {:?}",
+            feeds(last.layer.ports().gives, next.layer.ports().takes),
+            "inbound: last layer '{}' gives {:?}, but '{}' takes {:?}",
             last.name,
             last.layer.ports().gives,
-            terminal.name,
-            terminal.layer.ports().takes
+            next.name,
+            next.layer.ports().takes
         );
         for e in &dial {
             ensure!(
@@ -236,13 +251,7 @@ impl Engine {
         dial_provided.insert(key::<ConnectRequest>());
         check_requires(&dial, &mut dial_provided, "outbound")?;
 
-        let mut dialer = Dialer::Chain(Arc::new(Chain { entries: dial }));
-        for p in dial_stages.into_iter().rev() {
-            dialer = Dialer::Stage {
-                below: Arc::new(dialer),
-                stage: Arc::new(p),
-            };
-        }
+        let dialer = make_dialer(dial, dial_stages)?;
 
         Ok(Engine {
             head: Some(Arc::new(Chain { entries: head })),
@@ -277,13 +286,14 @@ impl Engine {
 
             check_links_leg(&inb, "inbound")?;
             let last = last_stream_giver(&inb).expect("checked");
+            let next = head_protos.first().unwrap_or(&terminal);
             ensure!(
-                feeds(last.layer.ports().gives, terminal.layer.ports().takes),
-                "inbound: last layer '{}' gives {:?}, but terminal '{}' takes {:?}",
+                feeds(last.layer.ports().gives, next.layer.ports().takes),
+                "inbound: last layer '{}' gives {:?}, but '{}' takes {:?}",
                 last.name,
                 last.layer.ports().gives,
-                terminal.name,
-                terminal.layer.ports().takes
+                next.name,
+                next.layer.ports().takes
             );
 
             let mut provided: HashSet<Key> = HashSet::new();
@@ -363,13 +373,7 @@ impl Engine {
             dial_provided.insert(key::<ConnectRequest>());
             check_requires(&dial, &mut dial_provided, "outbound")?;
 
-            let mut dialer = Dialer::Chain(Arc::new(Chain { entries: dial }));
-            for p in dial_protos.into_iter().rev() {
-                dialer = Dialer::Stage {
-                    below: Arc::new(dialer),
-                    stage: Arc::new(p),
-                };
-            }
+            let dialer = make_dialer(dial, dial_protos)?;
 
             return Ok(Engine {
                 head: None,
@@ -380,6 +384,26 @@ impl Engine {
         }
 
         Err(anyhow!("Chain: {}, dont have layers", cfg.name))
+    }
+}
+
+fn pipe(kind: Port) -> Result<(Input, Dialer)> {
+    match kind {
+        Port::Stream => {
+            let (a, b) = tokio::io::duplex(32 * 1024);
+            Ok((
+                Input::Stream(Box::pin(a)),
+                Dialer::Once(Arc::new(Mutex::new(Some(Box::pin(b))))),
+            ))
+        }
+        Port::Datagram => {
+            let (a, b) = DatagramDuplex::new(64);
+            Ok((
+                Input::Datagram(Box::pin(a)),
+                Dialer::DgramOnce(Arc::new(Mutex::new(Some(Box::pin(b))))),
+            ))
+        }
+        other => bail!("cannot build a pipe for {:?}", other),
     }
 }
 
@@ -401,12 +425,16 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
             };
             let Some(e) = head.entries.get(i) else {
                 let mut input = input;
-                for st in head_stages {
-                    let (a, b) = tokio::io::duplex(32 * 1024);
+                for (k, st) in head_stages.iter().enumerate() {
+                    let right_takes = match head_stages.get(k + 1) {
+                        Some(next) => next.layer.ports().takes,
+                        None => eng.terminal.layer.ports().takes,
+                    };
+                    let (a, dialer) = pipe(right_takes)?;
                     let mut c = cx.clone();
-                    c.put(Dialer::Once(Arc::new(Mutex::new(Some(Box::pin(b))))));
+                    c.put(dialer);
+                    let inp = std::mem::replace(&mut input, a);
                     let st = st.clone();
-                    let inp = std::mem::replace(&mut input, Input::Stream(Box::pin(a)));
                     tokio::spawn(async move {
                         if let Err(e) = st.layer.call(inp, &mut c).await {
                             log_tag!(error, "CHAIN", "stage '{}': {:#}", st.name, e);
