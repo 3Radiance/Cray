@@ -1,5 +1,6 @@
 use anyhow::Result;
 use cray_core::config::{Chain as ChainConf, ChainConfig};
+use cray_core::engine::TAG;
 use cray_core::*;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -327,7 +328,7 @@ async fn router_inbound_spawns_leg_with_parent_dialer() {
     let _g = lock_mu_async().await;
     clear_state();
     let leg = Arc::new(Engine::build_leg(&inbound_conf(&["pass", "legterm"]), &reg()).unwrap());
-    TAG.insert("leg-in".to_owned(), leg);
+    TAG.insert("leg-in".to_owned(), Some(leg));
 
     let params: toml::Table = "tag = \"leg-in\"".parse().unwrap();
     let router = cray_layers::router::build(
@@ -364,7 +365,7 @@ async fn router_outbound_returns_leg_stream() {
     clear_state();
     let leg =
         Arc::new(Engine::build_leg(&outbound_conf(&["fakedial", "outterm"]), &reg()).unwrap());
-    TAG.insert("leg-out".to_owned(), leg);
+    TAG.insert("leg-out".to_owned(), Some(leg));
 
     let params: toml::Table = "tag = \"leg-out\"".parse().unwrap();
     let router = cray_layers::router::build(

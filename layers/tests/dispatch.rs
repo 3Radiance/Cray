@@ -1,4 +1,5 @@
 use anyhow::Result;
+use cray_core::engine::TAG;
 use cray_core::*;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -154,7 +155,7 @@ type = "fakedial"
 "#;
     let cfg = AppConfig::parse(toml).unwrap();
     let e = build_err(&cfg, &reg());
-    assert!(e.contains("unknown tag"), "{e}");
+    assert!(e.contains("dont found"), "{e}");
 }
 
 #[test]
