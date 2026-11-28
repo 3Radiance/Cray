@@ -218,7 +218,29 @@ Client (Outbound)                                           Server (Inbound)
 - Packets go through a per-session reorder buffer: a packet with the expected `seq` is delivered at once together with every consecutive packet already buffered; a packet from the future is buffered until the gap is filled.
 - The server answers a `POST` with an empty `200` only after its packet has been accepted by the reorder buffer.
 - End of stream: the client sends a `POST` with an empty body and the next `seq` (FIN). After all earlier data is delivered, the server closes the session and the read side sees EOF.
-- Errors: a missing `seq`, or a body larger than 16 KiB, is rejected with `reject_status`. A duplicate or already delivered `seq` is rejected too, and in addition the session is closed.
+- Errors: a missing `seq`, or a body larger than 16 KiB, is rejected with `reject_status`. A duplicate or already delivered `seq` is acknowledged with `200` and dropped, so client retries are safe (idempotent).
+
+### PacketUp reliability (client retries)
+
+Every uplink `POST` is acknowledged: the server answers `200` once the packet
+is accepted by the reorder buffer. The client logs each packet by short session
+prefix, sequence number and length (`uplink ack/rejected/failed sid=.. seq=..
+len=..`), so a lost packet is visible in the logs.
+
+- Transient failures are retried with the same `seq` (the server deduplicates,
+  so retries are safe): any non-`200` status **except** `reject_status`,
+  a transport error, or a 3 s ACK timeout.
+- A response with `reject_status` means the backend itself rejected the packet
+  (bad `sid`/`seq`/body) and is **not** retried.
+- Profile knobs (client side, top level):
+  ```toml
+  reject_status = 418      # default 404; must match the server profile
+  retries = 5              # default 3, total attempts = retries + 1
+  retry_timeout_ms = 300   # default 200; pause before retry N is timeout_ms * N (linear backoff)
+  ```
+- Pick a `reject_status` a CDN/proxy almost never returns (e.g. `418`, `451`)
+  so чужой `429/502/503/520` is retried while your own reject is not. The
+  default `404` collides with intermediaries.
 
 ---
 
