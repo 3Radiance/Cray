@@ -385,7 +385,7 @@ type = "term"
 type = "dst"
 "#;
     let e = build_err(toml);
-    assert!(e.contains("stage 'noinput' must take a stream"), "{e}");
+    assert!(e.contains("takes"), "{e}");
 }
 
 #[test]

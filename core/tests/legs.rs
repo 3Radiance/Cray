@@ -2,7 +2,11 @@ use anyhow::Result;
 use cray_core::config::{Chain as ChainConf, ChainConfig};
 use cray_core::engine::TAG;
 use cray_core::*;
-use std::sync::Mutex;
+use std::future::poll_fn;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadBuf};
 
 static TEST_MU: Mutex<()> = Mutex::new(());
 
@@ -92,8 +96,244 @@ impl Layer for Needy {
     }
 }
 
+/// Datagram head stage, Relay-style: reads the inbound datagram, dials the
+/// runtime Once dialer and forwards the bytes with a marker.
+struct DgramRelay;
+impl Layer for DgramRelay {
+    fn ports(&self) -> Ports {
+        Ports::TERMINAL_DGRAM
+    }
+    fn requires(&self) -> Vec<Key> {
+        vec![key::<Dialer>()]
+    }
+    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let mut up = i.datagram()?;
+            let mut buf = vec![0u8; 1024];
+            let mut rb = ReadBuf::new(&mut buf);
+            poll_fn(|cx| Pin::new(&mut up).poll_recv(cx, &mut rb))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let n = rb.filled().len();
+            let dialer = cx
+                .get::<Dialer>()
+                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?
+                .clone();
+            let mut d = dialer
+                .dial_to_datagram(
+                    cx,
+                    ConnectRequest {
+                        addr: "stage-pipe".into(),
+                        port: 0,
+                    },
+                )
+                .await?;
+            let mut msg = b"relayed:".to_vec();
+            msg.extend_from_slice(&buf[..n]);
+            poll_fn(|cx| Pin::new(&mut d).poll_send(cx, &msg))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            Ok(Output::Done)
+        })
+    }
+}
+
+/// Datagram dial stage: answers one datagram with a fixed reply.
+struct DgramEcho;
+impl Layer for DgramEcho {
+    fn ports(&self) -> Ports {
+        Ports::TERMINAL_DGRAM
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let mut up = i.datagram()?;
+            let mut buf = vec![0u8; 64];
+            let mut rb = ReadBuf::new(&mut buf);
+            poll_fn(|cx| Pin::new(&mut up).poll_recv(cx, &mut rb))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            if rb.filled().is_empty() {
+                return Ok(Output::Done);
+            }
+            poll_fn(|cx| Pin::new(&mut up).poll_send(cx, b"staged"))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            Ok(Output::Done)
+        })
+    }
+}
+
+/// Bridge layer: takes one datagram, emits it as a one-shot stream.
+struct DgramToStream;
+impl Layer for DgramToStream {
+    fn ports(&self) -> Ports {
+        Ports::DGRAM_STREAM
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let mut up = i.datagram()?;
+            let mut buf = vec![0u8; 65536];
+            let mut rb = ReadBuf::new(&mut buf);
+            poll_fn(|cx| Pin::new(&mut up).poll_recv(cx, &mut rb))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let n = rb.filled().len();
+            let (a, mut b) = tokio::io::duplex(1024);
+            b.write_all(&buf[..n]).await?;
+            b.shutdown().await?;
+            Ok(Output::Stream(Box::pin(a)))
+        })
+    }
+}
+
+/// Stream terminal that dials out: dials via the runtime dialer and
+/// records the reply. Bridge counterpart of DgramPipeTerm.
+struct StreamPipeTerm;
+impl Layer for StreamPipeTerm {
+    fn ports(&self) -> Ports {
+        Ports::TERMINAL
+    }
+    fn requires(&self) -> Vec<Key> {
+        vec![key::<Dialer>()]
+    }
+    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let _up = i.stream()?;
+            let dialer = cx
+                .get::<Dialer>()
+                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?
+                .clone();
+            let mut w = dialer
+                .dial_to(
+                    cx,
+                    ConnectRequest {
+                        addr: "example.com".into(),
+                        port: 443,
+                    },
+                )
+                .await?;
+            let mut buf = Vec::new();
+            w.read_to_end(&mut buf).await?;
+            DGRAM_LOG
+                .lock()
+                .unwrap()
+                .push(format!("out-s|{}", String::from_utf8_lossy(&buf)));
+            Ok(Output::Done)
+        })
+    }
+}
+
 fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
     Ok(Box::new(l))
+}
+
+struct OneShotDgram(Option<BoxedDatagram>);
+impl IncomingDgram for OneShotDgram {
+    fn accept(&mut self) -> BoxFuture<'_, Option<BoxedDatagram>> {
+        Box::pin(async move { self.0.take() })
+    }
+}
+
+/// Datagram listener: yields one "hello-dg" datagram, then ends.
+struct DgramSrc;
+impl Layer for DgramSrc {
+    fn ports(&self) -> Ports {
+        Ports::LISTENER_DGRAM
+    }
+    fn call<'a>(&'a self, _i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let (mut a, b) = DatagramDuplex::new(8);
+            poll_fn(|cx| Pin::new(&mut a).poll_send(cx, b"hello-dg"))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            Ok(Output::Datagrams(Box::new(OneShotDgram(Some(Box::pin(b))))))
+        })
+    }
+}
+
+/// Datagram terminal: reads one datagram and records it.
+struct DgramTerm;
+impl Layer for DgramTerm {
+    fn ports(&self) -> Ports {
+        Ports::TERMINAL_DGRAM
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let mut s = i.datagram()?;
+            let mut buf = vec![0u8; 65536];
+            let mut rb = ReadBuf::new(&mut buf);
+            poll_fn(|cx| Pin::new(&mut s).poll_recv(cx, &mut rb))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let n = rb.filled().len();
+            DGRAM_LOG
+                .lock()
+                .unwrap()
+                .push(format!("in-dg|{}", String::from_utf8_lossy(&buf[..n])));
+            Ok(Output::Done)
+        })
+    }
+}
+
+/// Datagram source for dialing: answers every dial with "dgram-reply".
+struct DgramDial;
+impl Layer for DgramDial {
+    fn ports(&self) -> Ports {
+        Ports::SOURCE_DGRAM
+    }
+    fn call<'a>(&'a self, _i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let (a, mut b) = DatagramDuplex::new(8);
+            tokio::spawn(async move {
+                let _ = poll_fn(|cx| Pin::new(&mut b).poll_send(cx, b"dgram-reply")).await;
+            });
+            Ok(Output::Datagram(Box::pin(a)))
+        })
+    }
+}
+
+/// Datagram terminal that dials out: dials via the runtime dialer,
+/// forwards one reply and records it.
+struct DgramPipeTerm;
+impl Layer for DgramPipeTerm {
+    fn ports(&self) -> Ports {
+        Ports::TERMINAL_DGRAM
+    }
+    fn requires(&self) -> Vec<Key> {
+        vec![key::<Dialer>()]
+    }
+    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let _up = i.datagram()?;
+            let dialer = cx
+                .get::<Dialer>()
+                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?
+                .clone();
+            let mut w = dialer
+                .dial_to_datagram(
+                    cx,
+                    ConnectRequest {
+                        addr: "example.com".into(),
+                        port: 443,
+                    },
+                )
+                .await?;
+            poll_fn(|cx| Pin::new(&mut w).poll_send(cx, b"ping"))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let mut buf = vec![0u8; 64];
+            let mut rb = ReadBuf::new(&mut buf);
+            poll_fn(|cx| Pin::new(&mut w).poll_recv(cx, &mut rb))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let n = rb.filled().len();
+            DGRAM_LOG
+                .lock()
+                .unwrap()
+                .push(format!("out-dg|{}", String::from_utf8_lossy(&buf[..n])));
+            Ok(Output::Done)
+        })
+    }
 }
 
 fn reg() -> Registry {
@@ -105,6 +345,14 @@ fn reg() -> Registry {
     r.add("takesnothing", |_, _| b(TakesNothing));
     r.add("badterm", |_, _| b(BadTerm));
     r.add("needy", |_, _| b(Needy));
+    r.add("dgramsrc", |_, _| b(DgramSrc));
+    r.add("dgramterm", |_, _| b(DgramTerm));
+    r.add("dgramdial", |_, _| b(DgramDial));
+    r.add("dgrampipeterm", |_, _| b(DgramPipeTerm));
+    r.add("dgramrelay", |_, _| b(DgramRelay));
+    r.add("dgramecho", |_, _| b(DgramEcho));
+    r.add("dgramtostream", |_, _| b(DgramToStream));
+    r.add("streampipeterm", |_, _| b(StreamPipeTerm));
     r
 }
 
@@ -200,7 +448,7 @@ fn inbound_leg_stage_must_take_a_stream() {
         &inbound_leg(&["src", "badterm", "term"]),
         &reg(),
     ));
-    assert!(e.contains("stage"), "{e}");
+    assert!(e.contains("takes"), "{e}");
 }
 
 #[test]
@@ -285,4 +533,188 @@ fn tagged_outbound_half_lands_in_tag_map() {
     };
     build_chains(&cfg, &reg()).unwrap();
     assert!(TAG.contains_key("half-out"));
+}
+
+// --- datagram halves -----------------------------------------------------
+
+static DGRAM_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn dgram_log() -> Vec<String> {
+    DGRAM_LOG.lock().unwrap().clone()
+}
+
+async fn wait_for_dgram(needle: &str) {
+    for _ in 0..200 {
+        if dgram_log().iter().any(|l| l == needle) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {needle:?}, got {:?}", dgram_log());
+}
+
+#[test]
+fn inbound_datagram_leg_builds() {
+    let _g = lock_mu();
+    Engine::build_leg(&inbound_leg(&["dgramsrc", "dgramterm"]), &reg()).unwrap();
+}
+
+#[test]
+fn inbound_datagram_leg_bad_link_is_rejected() {
+    let _g = lock_mu();
+    // stream wrap after a datagram source breaks the feed
+    let e = err(Engine::build_leg(
+        &inbound_leg(&["dgramsrc", "wrap", "dgramterm"]),
+        &reg(),
+    ));
+    assert!(e.contains("takes"), "{e}");
+}
+
+#[test]
+fn outbound_datagram_leg_builds() {
+    let _g = lock_mu();
+    Engine::build_leg(&outbound_leg(&["dgramdial", "dgrampipeterm"]), &reg()).unwrap();
+}
+
+#[tokio::test]
+async fn inbound_datagram_leg_runs_end_to_end() {
+    let eng = {
+        let _g = lock_mu();
+        Arc::new(Engine::build_leg(&inbound_leg(&["dgramsrc", "dgramterm"]), &reg()).unwrap())
+    };
+    eng.run(Input::None, &Cx::default()).await.unwrap();
+    wait_for_dgram("in-dg|hello-dg").await;
+}
+
+#[tokio::test]
+async fn inbound_datagram_leg_with_stage_runs() {
+    let eng = {
+        let _g = lock_mu();
+        Arc::new(
+            Engine::build_leg(
+                &inbound_leg(&["dgramsrc", "dgramrelay", "dgramterm"]),
+                &reg(),
+            )
+            .unwrap(),
+        )
+    };
+    eng.run(Input::None, &Cx::default()).await.unwrap();
+    wait_for_dgram("in-dg|relayed:hello-dg").await;
+}
+
+fn dummy_datagram() -> Input {
+    let (a, _b) = DatagramDuplex::new(8);
+    Input::Datagram(Box::pin(a))
+}
+
+#[tokio::test]
+async fn outbound_datagram_leg_dials_through_own_dialer() {
+    let eng = {
+        let _g = lock_mu();
+        Arc::new(Engine::build_leg(&outbound_leg(&["dgramdial", "dgrampipeterm"]), &reg()).unwrap())
+    };
+    eng.run(dummy_datagram(), &Cx::default()).await.unwrap();
+    wait_for_dgram("out-dg|dgram-reply").await;
+}
+
+#[tokio::test]
+async fn outbound_datagram_leg_with_dial_stage_runs() {
+    let eng = {
+        let _g = lock_mu();
+        // terminal is the FIRST proto, stages are the rest
+        Arc::new(
+            Engine::build_leg(
+                &outbound_leg(&["dgramdial", "dgrampipeterm", "dgramecho"]),
+                &reg(),
+            )
+            .unwrap(),
+        )
+    };
+    eng.run(dummy_datagram(), &Cx::default()).await.unwrap();
+    wait_for_dgram("out-dg|staged").await;
+}
+
+#[tokio::test]
+async fn outbound_datagram_leg_stream_stage_fails_loudly() {
+    let eng = {
+        let _g = lock_mu();
+        // 'term' takes a stream: wrapped as a stream Stage, but the datagram
+        // terminal dials with dial_to_datagram.
+        Arc::new(
+            Engine::build_leg(
+                &outbound_leg(&["dgramdial", "dgrampipeterm", "term"]),
+                &reg(),
+            )
+            .unwrap(),
+        )
+    };
+    let err = eng
+        .run(dummy_datagram(), &Cx::default())
+        .await
+        .expect_err("stream stage in a datagram dial chain must fail");
+    let msg = format!("{err:#}");
+    assert!(msg.contains("use dial_to"), "{msg}");
+}
+
+fn dummy_stream() -> Input {
+    let (a, _b) = tokio::io::duplex(64);
+    Input::Stream(Box::pin(a))
+}
+
+/// Datagram stage over a stream (tcp-like) dialer, driven via
+/// dial_to_datagram: the whole tree works end to end.
+#[tokio::test]
+async fn outbound_leg_dgram_stage_over_stream_dialer() {
+    let eng = {
+        let _g = lock_mu();
+        // terminal is the FIRST proto, stages are the rest
+        Arc::new(
+            Engine::build_leg(
+                &outbound_leg(&["fakedial", "dgrampipeterm", "dgramecho"]),
+                &reg(),
+            )
+            .unwrap(),
+        )
+    };
+    eng.run(dummy_datagram(), &Cx::default()).await.unwrap();
+    wait_for_dgram("out-dg|staged").await;
+}
+
+/// Same tree driven the wrong way: a stream terminal dialing through a
+/// datagram stage must fail loudly with guidance, not misdial.
+#[tokio::test]
+async fn dial_to_on_dgram_stage_fails_loudly() {
+    let eng = {
+        let _g = lock_mu();
+        Arc::new(
+            Engine::build_leg(
+                &outbound_leg(&["fakedial", "streampipeterm", "dgramecho"]),
+                &reg(),
+            )
+            .unwrap(),
+        )
+    };
+    let err = eng
+        .run(dummy_stream(), &Cx::default())
+        .await
+        .expect_err("dial_to on a datagram stage must fail");
+    let msg = format!("{err:#}");
+    assert!(msg.contains("use dial_to_datagram"), "{msg}");
+}
+
+/// Bridge layer inside a dial chain: datagram in the middle, stream out.
+#[tokio::test]
+async fn outbound_leg_dgram_to_stream_bridge_runs() {
+    let eng = {
+        let _g = lock_mu();
+        Arc::new(
+            Engine::build_leg(
+                &outbound_leg(&["dgramdial", "dgramtostream", "streampipeterm"]),
+                &reg(),
+            )
+            .unwrap(),
+        )
+    };
+    eng.run(dummy_stream(), &Cx::default()).await.unwrap();
+    wait_for_dgram("out-s|dgram-reply").await;
 }
