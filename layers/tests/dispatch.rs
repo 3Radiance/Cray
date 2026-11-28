@@ -103,6 +103,76 @@ fn reg() -> Registry {
     r
 }
 
+fn nested_ok() -> String {
+    r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "dispatch"
+tags = ["first"]
+[[chains.inbound.layers]]
+type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
+
+# half-leg: dispatch inside it points at "second", declared below
+[[chains]]
+name = "middle"
+tag = "first"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "dispatch"
+tags = ["second"]
+[[chains.inbound.layers]]
+type = "term"
+
+[[chains]]
+name = "last"
+tag = "second"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "bgterm"
+[[chains.outbound.layers]]
+type = "fakedial"
+"#
+    .to_owned()
+}
+
+#[test]
+fn nested_dispatch_forward_reference_builds() {
+    let _g = lock_mu();
+    // "first" is built before "second" exists as an engine; the build-time
+    // check must pass on the reserved tag alone (lazy runtime resolution).
+    let cfg = AppConfig::parse(&nested_ok()).unwrap();
+    build_chains(&cfg, &reg()).unwrap();
+    assert!(TAG.contains_key("first"));
+    assert!(TAG.contains_key("second"));
+}
+
+#[tokio::test]
+async fn nested_dispatch_leg_runs_end_to_end() {
+    let _g = lock_mu_async().await;
+    BG_HIT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let cfg = AppConfig::parse(&nested_ok()).unwrap();
+    let main: Arc<Engine> = build_chains(&cfg, &reg()).unwrap();
+    main.run(Input::None, &Cx::default()).await.unwrap();
+    for _ in 0..200 {
+        if BG_HIT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&"bg-ran".to_owned())
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("nested leg chain never ran");
+}
+
 fn bg_ok() -> String {
     r#"
 [[chains]]
