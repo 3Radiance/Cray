@@ -1023,3 +1023,335 @@ config = "{p}""#
         .is_err()
     );
 }
+
+// ============ packet-up retry ============
+// Клиент должен ретраить чужой не-200 (CF/nginx) и НЕ ретраить наш reject_status.
+fn make_retry_profile(tag: &str, reject_status: u16, retries: u8) -> PathBuf {
+    write_profile(
+        tag,
+        &format!(
+            r#"
+reject_status = {reject_status}
+retries = {retries}
+
+[settings]
+header_table_size = 4096
+enable_push = false
+initial_window_size = 65535
+max_frame_size = 16384
+
+[uplink]
+headers_order = ["x-session-id", "x-packet-seq", "user-agent"]
+
+[uplink.http_headers]
+"x-session-id" = "id"
+"x-packet-seq" = "seq"
+"user-agent" = "cray-test"
+
+[downlink]
+headers_order = ["x-session-id", "user-agent"]
+
+[downlink.http_headers]
+"x-session-id" = "id"
+"user-agent" = "cray-test"
+"#
+        ),
+    )
+}
+
+type AttemptMap = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, usize>>>;
+type BodyLog = std::sync::Arc<std::sync::Mutex<Vec<Bytes>>>;
+
+async fn run_flaky_packet_server(
+    wire: tokio::io::DuplexStream,
+    attempts: AttemptMap,
+    delivered: BodyLog,
+    fail_first_times: usize,
+    fail_status: u16,
+) {
+    use http::Response;
+
+    let mut conn = http2::server::Builder::new()
+        .handshake::<_, Bytes>(wire)
+        .await
+        .expect("flaky server handshake");
+    while let Some(res) = conn.accept().await {
+        let Ok((req, mut respond)) = res else {
+            break;
+        };
+        let is_get = req.method() == http::Method::GET;
+        if is_get {
+            let r = Response::builder().status(200).body(()).unwrap();
+            let _ = respond.send_response(r, false);
+            continue;
+        }
+        let seq: u64 = req
+            .headers()
+            .get("x-packet-seq")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(u64::MAX);
+        let mut req_body = req.into_body();
+        let mut buf = Vec::new();
+        loop {
+            match req_body.data().await {
+                Some(Ok(c)) => {
+                    let _ = req_body.flow_control().release_capacity(c.len());
+                    buf.extend_from_slice(&c);
+                }
+                Some(Err(_)) => break,
+                None => break,
+            }
+        }
+
+        let n = {
+            let mut m = attempts.lock().unwrap();
+            let e = m.entry(seq).or_insert(0);
+            *e += 1;
+            *e
+        };
+        if n <= fail_first_times {
+            let r = Response::builder().status(fail_status).body(()).unwrap();
+            let _ = respond.send_response(r, true);
+        } else {
+            delivered.lock().unwrap().push(Bytes::from(buf));
+            let r = Response::builder().status(200).body(()).unwrap();
+            let _ = respond.send_response(r, true);
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_xhttp2_packet_up_retries_transient_then_delivers() {
+    init_tracing();
+    let profile = make_retry_profile("pu-retry-ok", 418, 5);
+    let attempts: AttemptMap = Default::default();
+    let delivered: BodyLog = Default::default();
+
+    let (client_wire, server_wire) = duplex(1 << 20);
+    {
+        let a = attempts.clone();
+        let d = delivered.clone();
+        tokio::spawn(async move {
+            run_flaky_packet_server(server_wire, a, d, 1, 503).await;
+        });
+    }
+
+    let client_layer = packet_layer(&profile, Side::Outbound);
+    let mut client = within("client handshake", async {
+        let mut cx = Cx::default();
+        match client_layer
+            .call(Input::Stream(Box::pin(client_wire)), &mut cx)
+            .await
+            .expect("client handshake")
+        {
+            Output::Stream(s) => s,
+            _ => panic!("expected Output::Stream"),
+        }
+    })
+    .await;
+
+    client
+        .write_all(b"hello-retry")
+        .await
+        .expect("client write");
+
+    // ждём пока сервер примет тело после ретрая
+    within("retry delivers", async {
+        loop {
+            {
+                let d = delivered.lock().unwrap();
+                if d.iter().any(|b| b.as_ref() == b"hello-retry") {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+
+    let n = *attempts.lock().unwrap().get(&0).unwrap_or(&0);
+    assert_eq!(n, 2, "seq 0 must be sent twice: 503 then 200");
+}
+
+#[tokio::test]
+async fn test_xhttp2_packet_up_no_retry_on_backend_reject() {
+    init_tracing();
+    let profile = make_retry_profile("pu-retry-reject", 418, 5);
+    let attempts: AttemptMap = Default::default();
+    let delivered: BodyLog = Default::default();
+
+    let (client_wire, server_wire) = duplex(1 << 20);
+    {
+        let a = attempts.clone();
+        let d = delivered.clone();
+        tokio::spawn(async move {
+            // всегда отвечаем нашим reject_status -> клиент не должен ретраить
+            run_flaky_packet_server(server_wire, a, d, usize::MAX, 418).await;
+        });
+    }
+
+    let client_layer = packet_layer(&profile, Side::Outbound);
+    let mut client = within("client handshake", async {
+        let mut cx = Cx::default();
+        match client_layer
+            .call(Input::Stream(Box::pin(client_wire)), &mut cx)
+            .await
+            .expect("client handshake")
+        {
+            Output::Stream(s) => s,
+            _ => panic!("expected Output::Stream"),
+        }
+    })
+    .await;
+
+    client.write_all(b"no-retry").await.expect("client write");
+
+    // даём время на возможные (нежелательные) ретраи: бэкофф 200+400+... > 1с
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let n = *attempts.lock().unwrap().get(&0).unwrap_or(&0);
+    assert_eq!(n, 1, "backend reject (418) must NOT be retried");
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "rejected packet must not be delivered"
+    );
+}
+
+#[tokio::test]
+async fn test_xhttp2_packet_up_retry_delay_respected() {
+    init_tracing();
+    // base delay 300ms: backoff 300, 600, ... — меряем паузы между попытками на сервере
+    let profile = write_profile(
+        "pu-retry-delay",
+        r#"
+reject_status = 418
+retries = 5
+retry_timeout_ms = 300
+
+[settings]
+header_table_size = 4096
+enable_push = false
+initial_window_size = 65535
+max_frame_size = 16384
+
+[uplink]
+headers_order = ["x-session-id", "x-packet-seq", "user-agent"]
+
+[uplink.http_headers]
+"x-session-id" = "id"
+"x-packet-seq" = "seq"
+"user-agent" = "cray-test"
+
+[downlink]
+headers_order = ["x-session-id", "user-agent"]
+
+[downlink.http_headers]
+"x-session-id" = "id"
+"user-agent" = "cray-test"
+"#,
+    );
+    let hits: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>> = Default::default();
+    let delivered: BodyLog = Default::default();
+
+    let (client_wire, server_wire) = duplex(1 << 20);
+    {
+        let hits = hits.clone();
+        let delivered = delivered.clone();
+        tokio::spawn(async move {
+            use http::Response;
+            let mut conn = http2::server::Builder::new()
+                .handshake::<_, Bytes>(server_wire)
+                .await
+                .expect("flaky server handshake");
+            while let Some(res) = conn.accept().await {
+                let Ok((req, mut respond)) = res else {
+                    break;
+                };
+                if req.method() == http::Method::GET {
+                    let r = Response::builder().status(200).body(()).unwrap();
+                    let _ = respond.send_response(r, false);
+                    continue;
+                }
+                let seq: u64 = req
+                    .headers()
+                    .get("x-packet-seq")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(u64::MAX);
+                let mut body = req.into_body();
+                let mut buf = Vec::new();
+                loop {
+                    match body.data().await {
+                        Some(Ok(c)) => {
+                            let _ = body.flow_control().release_capacity(c.len());
+                            buf.extend_from_slice(&c);
+                        }
+                        Some(Err(_)) => break,
+                        None => break,
+                    }
+                }
+                hits.lock().unwrap().push(std::time::Instant::now());
+                // первые 2 попытки seq=0 валим чужой 503, третья — успех
+                let n = hits.lock().unwrap().len();
+                if seq == 0 && n <= 2 {
+                    let r = Response::builder().status(503).body(()).unwrap();
+                    let _ = respond.send_response(r, true);
+                } else {
+                    delivered.lock().unwrap().push(Bytes::from(buf));
+                    let r = Response::builder().status(200).body(()).unwrap();
+                    let _ = respond.send_response(r, true);
+                }
+            }
+        });
+    }
+
+    let client_layer = packet_layer(&profile, Side::Outbound);
+    let mut client = within("client handshake", async {
+        let mut cx = Cx::default();
+        match client_layer
+            .call(Input::Stream(Box::pin(client_wire)), &mut cx)
+            .await
+            .expect("client handshake")
+        {
+            Output::Stream(s) => s,
+            _ => panic!("expected Output::Stream"),
+        }
+    })
+    .await;
+
+    client
+        .write_all(b"delay-probe")
+        .await
+        .expect("client write");
+
+    within("retry with delay delivers", async {
+        loop {
+            if delivered
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|b| b.as_ref() == b"delay-probe")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+
+    let t = hits.lock().unwrap().clone();
+    assert!(t.len() >= 3, "expected >=3 attempts, got {}", t.len());
+    // backoff: 300*(0+1)=300ms перед 2-й попыткой, 300*(1+1)=600ms перед 3-й.
+    // допуск на шедулинг — режем 50ms снизу.
+    let d1 = t[1].duration_since(t[0]).as_millis();
+    let d2 = t[2].duration_since(t[1]).as_millis();
+    assert!(
+        d1 >= 250,
+        "first retry gap too short: {d1}ms, expected ~300ms (retry_timeout_ms)"
+    );
+    assert!(
+        d2 >= 550,
+        "second retry gap too short: {d2}ms, expected ~600ms (linear backoff)"
+    );
+}
