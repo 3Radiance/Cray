@@ -226,6 +226,7 @@ impl ChunkTx for XH2TxPacketUp {
                 let bytes = Bytes::copy_from_slice(buf);
                 let len = bytes.len();
                 if let Err(e) = Pin::new(&mut self.sender).start_send(bytes) {
+                    log_tag!(error, "XH2", "mpsc channel closed: {e}");
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::BrokenPipe,
                         format!("XH2 mpsc channel closed: {e}"),
@@ -234,10 +235,13 @@ impl ChunkTx for XH2TxPacketUp {
 
                 Poll::Ready(Ok(len))
             }
-            Poll::Ready(Err(e)) => Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                format!("XH2 mpsc send error: {e}"),
-            ))),
+            Poll::Ready(Err(e)) => {
+                log_tag!(error, "XH2", "mpsc send error: {e}");
+                Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    format!("XH2 mpsc send error: {e}"),
+                )))
+            }
             Poll::Pending => Poll::Pending,
         }
     }
@@ -245,6 +249,7 @@ impl ChunkTx for XH2TxPacketUp {
         match self.sender.poll_reserve(cx) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(Err(e)) => {
+                log_tag!(error, "XH2", "mpsc reserve error: {e}");
                 return Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::BrokenPipe,
                     format!("{e}"),

@@ -3,8 +3,8 @@ use crate::profiles::{Http2Config, get_http2, get_or_build_http2};
 use anyhow::{Result, anyhow, bail};
 use bytes::Bytes;
 use cray_core::{
-    BoxFuture, BoxedIncoming, BoxedStream, BuildCx, Cx, Incoming as CoreIncoming, Input, Layer,
-    Output, Ports, Side, log_tag,
+    BoxFuture, BoxedIncomingStream, BoxedStream, BuildCx, Cx, IncomingStream as CoreIncoming,
+    Input, Layer, Output, Ports, Side, log_tag,
 };
 use http::{HeaderMap, Request, Response};
 use http2::client::ResponseFuture;
@@ -135,7 +135,7 @@ fn build_response(cfg: Option<&Http2Config>, sid: Option<&str>) -> anyhow::Resul
     Ok(b.body(()).unwrap())
 }
 
-async fn server_handshake(plain: BoxedStream, h2: &H2) -> Result<BoxedIncoming> {
+async fn server_handshake(plain: BoxedStream, h2: &H2) -> Result<BoxedIncomingStream> {
     log_tag!(
         trace,
         "H2",
@@ -279,6 +279,7 @@ impl ChunkRx for H2Rx {
                 H2Rx::Pending(fut) => {
                     let resp = ready!(Pin::new(fut).poll(cx)).map_err(io::Error::other)?;
                     if !resp.status().is_success() {
+                        log_tag!(warn, "H2", "unexpected status {}", resp.status());
                         return Poll::Ready(Err(io::Error::other(format!(
                             "status {}",
                             resp.status()

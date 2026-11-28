@@ -5,7 +5,7 @@ use crate::profiles::{Xhttp2Config, get_xhttp2};
 use crate::transport::chunk::ChunkStream;
 use anyhow::{Result, anyhow};
 use bytes::{Bytes, BytesMut};
-use cray_core::{BoxedIncoming, BoxedStream, log_tag};
+use cray_core::{BoxedIncomingStream, BoxedStream, log_tag};
 use dashmap::DashMap;
 use http::Request;
 use http::{HeaderMap, Method, Response};
@@ -56,7 +56,11 @@ fn build_reject_response(cfg: &Xhttp2Config, body: Option<&[u8]>) -> anyhow::Res
     Ok(b.body(()).unwrap())
 }
 
-pub async fn server_handshake(plain: BoxedStream, h2: &XH2, mode: &Mode) -> Result<BoxedIncoming> {
+pub async fn server_handshake(
+    plain: BoxedStream,
+    h2: &XH2,
+    mode: &Mode,
+) -> Result<BoxedIncomingStream> {
     let sock = match mode {
         Mode::StreamUP => stream_up(plain, h2).await?,
         Mode::PacketUP => packet_up(plain, h2).await?,
@@ -270,7 +274,7 @@ fn get_or_gen_pair(sid: &str) -> Arc<PairEntry> {
         .clone()
 }
 
-async fn stream_up(plain: BoxedStream, h2: &XH2) -> Result<BoxedIncoming> {
+async fn stream_up(plain: BoxedStream, h2: &XH2) -> Result<BoxedIncomingStream> {
     log_tag!(
         trace,
         "XH2",
@@ -405,7 +409,7 @@ fn find_seq_header(cfg: &Xhttp2Config, method: &Method) -> Result<String> {
         .ok_or(anyhow!("XH2 requires an seq header"))
 }
 
-async fn packet_up(plain: BoxedStream, h2: &XH2) -> Result<BoxedIncoming> {
+async fn packet_up(plain: BoxedStream, h2: &XH2) -> Result<BoxedIncomingStream> {
     log_tag!(
         trace,
         "XH2",

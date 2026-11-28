@@ -1,6 +1,8 @@
 use anyhow::Result;
 use cray_core::log_tag;
-use cray_core::{BoxFuture, BoxedStream, BuildCx, Cx, Incoming, Input, Layer, Output, Ports, Side};
+use cray_core::{
+    BoxFuture, BoxedStream, BuildCx, Cx, IncomingStream, Input, Layer, Output, Ports, Side,
+};
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -23,7 +25,7 @@ struct UnixIncoming {
     listener: tokio::net::UnixListener,
 }
 
-impl Incoming for UnixIncoming {
+impl IncomingStream for UnixIncoming {
     fn accept(&mut self) -> BoxFuture<'_, Option<BoxedStream>> {
         Box::pin(async move {
             loop {

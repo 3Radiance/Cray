@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow, bail};
 use cray_core::log_tag;
 use cray_core::{
-    BoxFuture, BoxedStream, BuildCx, ConnectRequest, Cx, Incoming, Input, Key, Layer, Output,
+    BoxFuture, BoxedStream, BuildCx, ConnectRequest, Cx, IncomingStream, Input, Key, Layer, Output,
     Ports, Side, key,
 };
 use libc::c_void;
@@ -74,7 +74,7 @@ struct TcpIncoming {
     listener: tokio::net::TcpListener,
 }
 
-impl Incoming for TcpIncoming {
+impl IncomingStream for TcpIncoming {
     fn accept(&mut self) -> BoxFuture<'_, Option<BoxedStream>> {
         Box::pin(async move {
             loop {
