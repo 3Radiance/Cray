@@ -17,7 +17,19 @@ use std::{
     time::Duration,
 };
 
-pub static TAG: LazyLock<DashMap<String, Arc<Engine>>> = LazyLock::new(DashMap::new);
+pub static TAG: LazyLock<DashMap<String, Option<Arc<Engine>>>> = LazyLock::new(DashMap::new);
+
+pub fn get_eng(tag: &String) -> Result<Arc<Engine>> {
+    let eng = TAG
+        .get(&tag.to_lowercase())
+        .map(|r| r.value().clone().unwrap())
+        .ok_or_else(|| anyhow!("unknown tag '{}'", tag))?;
+    Ok(eng)
+}
+
+pub fn check_eng(tag: &str) -> bool {
+    TAG.contains_key(&tag.to_lowercase())
+}
 
 pub struct Engine {
     head: Option<Arc<Chain>>,
@@ -68,26 +80,18 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
     }
 
     TAG.clear();
-
     for chain in &cfg.chains {
         if chain.name.eq_ignore_ascii_case("main") {
             continue;
         }
+
         if chain.inbound.is_none() || chain.outbound.is_none() {
             if let Some(tag) = &chain.tag {
                 let key = tag.to_lowercase();
                 if TAG.contains_key(&key) {
                     bail!("duplicate tag '{tag}'");
                 }
-                let eng = Engine::build_leg(chain, reg)?;
-                log_tag!(
-                    info,
-                    "CHAIN",
-                    "registered leg '{}' with tag '{}'",
-                    chain.name,
-                    tag
-                );
-                TAG.insert(key, Arc::new(eng));
+                TAG.insert(key, None);
             } else {
                 bail!("Chain: {}, need tag", chain.name)
             }
@@ -99,6 +103,36 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
             if TAG.contains_key(&key) {
                 bail!("duplicate tag '{tag}'");
             }
+            TAG.insert(key, None);
+        } else {
+            bail!("Chain: {}, need tag", chain.name)
+        }
+    }
+
+    for chain in &cfg.chains {
+        if chain.name.eq_ignore_ascii_case("main") {
+            continue;
+        }
+        if chain.inbound.is_none() || chain.outbound.is_none() {
+            if let Some(tag) = &chain.tag {
+                let key = tag.to_lowercase();
+                let eng = Engine::build_leg(chain, reg)?;
+                log_tag!(
+                    info,
+                    "CHAIN",
+                    "registered leg '{}' with tag '{}'",
+                    chain.name,
+                    tag
+                );
+                TAG.insert(key, Some(Arc::new(eng)));
+            } else {
+                bail!("Chain: {}, need tag", chain.name)
+            }
+            continue;
+        }
+
+        if let Some(tag) = &chain.tag {
+            let key = tag.to_lowercase();
             let eng = Engine::build(chain, reg)?;
             log_tag!(
                 info,
@@ -107,7 +141,7 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
                 chain.name,
                 tag
             );
-            TAG.insert(key, Arc::new(eng));
+            TAG.insert(key, Some(Arc::new(eng)));
         } else {
             bail!("Chain: {}, need tag", chain.name)
         }
