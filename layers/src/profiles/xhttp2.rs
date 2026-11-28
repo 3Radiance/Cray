@@ -38,6 +38,12 @@ pub struct Http2Config {
 
     #[serde(skip)]
     pub reject_body: Option<Vec<u8>>,
+
+    #[serde(default)]
+    pub retries: Option<u8>,
+
+    #[serde(default)]
+    pub retry_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Clone)]

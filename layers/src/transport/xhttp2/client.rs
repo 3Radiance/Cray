@@ -14,6 +14,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use tokio::sync::mpsc;
+use tokio::time::Duration;
 use tokio_util::sync::PollSender;
 
 pub const MAX_BODY: usize = 16 * 1024;
@@ -140,7 +141,7 @@ async fn packet_up(wire: BoxedStream, h2: &XH2) -> Result<BoxedStream> {
 }
 
 async fn post_seq(
-    mut sr: SendRequest<Bytes>,
+    sr: SendRequest<Bytes>,
     mut rx: mpsc::Receiver<Bytes>,
     h2: Arc<Xhttp2Config>,
     sid: String,
@@ -149,88 +150,219 @@ async fn post_seq(
     let mut seq: u64 = 0;
     while let Some(mut buf) = rx.recv().await {
         if buf.is_empty() {
-            sr = sr.ready().await?;
-            let req = build_post(&h2, &xh2, &sid, &seq.to_string())?;
-            let (resp, mut send) = sr.send_request(req, false)?;
-            let _ = send.send_data(Bytes::new(), true)?;
-            hold_stream_refs(resp, send, seq, sid.clone(), 0);
-            drop(sr);
+            spawn_uplink(
+                sr.clone(),
+                h2.clone(),
+                xh2.clone(),
+                sid.clone(),
+                seq,
+                Bytes::new(),
+            );
             break;
         }
 
         while buf.len() > MAX_BODY {
-            sr = sr.ready().await?;
             let chunk = buf.split_to(MAX_BODY);
-            let len = chunk.len();
-
-            let req = build_post(&h2, &xh2, &sid, &seq.to_string())?;
-            let (resp, mut send) = sr.send_request(req, false)?;
-            let _ = send.send_data(chunk, true)?;
-            hold_stream_refs(resp, send, seq, sid.clone(), len);
+            spawn_uplink(sr.clone(), h2.clone(), xh2.clone(), sid.clone(), seq, chunk);
             seq += 1;
         }
 
         if !buf.is_empty() {
-            sr = sr.ready().await?;
-            let len = buf.len();
-            let req = build_post(&h2, &xh2, &sid, &seq.to_string())?;
-            let (resp, mut send) = sr.send_request(req, false)?;
-            let _ = send.send_data(buf, true)?;
-            hold_stream_refs(resp, send, seq, sid.clone(), len);
+            spawn_uplink(sr.clone(), h2.clone(), xh2.clone(), sid.clone(), seq, buf);
             seq += 1;
         }
     }
     Ok(())
 }
 
-fn hold_stream_refs(
-    resp: http2::client::ResponseFuture,
-    send: http2::SendStream<Bytes>,
-    seq: u64,
+fn spawn_uplink(
+    sr: SendRequest<Bytes>,
+    h2: Arc<Xhttp2Config>,
+    xh2: XH2,
     sid: String,
-    len: usize,
+    seq: u64,
+    payload: Bytes,
 ) {
     tokio::spawn(async move {
-        let sid8 = sid.get(..8).unwrap_or(&sid);
-        match resp.await {
-            Ok(r) => {
-                let status = r.status();
-                if status.is_success() {
-                    log_tag!(
-                        trace,
-                        "XH2",
-                        "uplink ack sid={} seq={} len={} status={}",
-                        sid8,
-                        seq,
-                        len,
-                        status
-                    );
-                } else {
+        let sid8 = sid.get(..8).unwrap_or(&sid).to_owned();
+        let len = payload.len();
+        let reject_status = h2.reject_status.unwrap_or(404);
+        let max_retries: u32 = h2.retries.unwrap_or(3) as u32;
+        let base_delay_ms = h2.retry_timeout_ms.unwrap_or(200);
+        let backoff =
+            |attempt: u32| Duration::from_millis(base_delay_ms.saturating_mul(attempt as u64 + 1));
+
+        for attempt in 0..=max_retries {
+            let mut ready = match sr.clone().ready().await {
+                Ok(v) => v,
+                Err(e) => {
                     log_tag!(
                         warn,
                         "XH2",
-                        "uplink rejected sid={} seq={} len={} status={} (packet NOT delivered)",
+                        "uplink sid={} seq={} len={} attempt={}/{max_retries} conn not ready: {e:#}",
                         sid8,
                         seq,
                         len,
-                        status
+                        attempt
                     );
+                    break;
                 }
-            }
-            Err(e) => {
+            };
+
+            let req = match build_post(&h2, &xh2, &sid, &seq.to_string()) {
+                Ok(r) => r,
+                Err(e) => {
+                    log_tag!(
+                        warn,
+                        "XH2",
+                        "uplink sid={} seq={} len={} build failed: {e:#}",
+                        sid8,
+                        seq,
+                        len
+                    );
+                    break;
+                }
+            };
+
+            let (resp, mut send) = match ready.send_request(req, false) {
+                Ok(v) => v,
+                Err(e) => {
+                    log_tag!(
+                        warn,
+                        "XH2",
+                        "uplink sid={} seq={} len={} attempt={}/{max_retries} send_request failed: {e:#}",
+                        sid8,
+                        seq,
+                        len,
+                        attempt
+                    );
+                    if attempt == max_retries {
+                        break;
+                    }
+                    tokio::time::sleep(backoff(attempt)).await;
+                    continue;
+                }
+            };
+
+            if let Err(e) = send.send_data(payload.clone(), true) {
                 log_tag!(
                     warn,
                     "XH2",
-                    "uplink failed sid={} seq={} len={} err={:#} (packet NOT acked)",
+                    "uplink sid={} seq={} len={} attempt={}/{max_retries} send_data failed: {e:#}",
                     sid8,
                     seq,
                     len,
-                    e
+                    attempt
                 );
+                if attempt == max_retries {
+                    break;
+                }
+                tokio::time::sleep(backoff(attempt)).await;
+                continue;
+            }
+
+            match tokio::time::timeout(Duration::from_secs(3), resp).await {
+                Err(_) => {
+                    log_tag!(
+                        warn,
+                        "XH2",
+                        "uplink timeout sid={} seq={} len={} attempt={}/{max_retries} (packet NOT acked, retry)",
+                        sid8,
+                        seq,
+                        len,
+                        attempt
+                    );
+                    if attempt == max_retries {
+                        log_tag!(
+                            error,
+                            "XH2",
+                            "uplink dropped sid={} seq={} len={} after {max_retries} retries (timeout)",
+                            sid8,
+                            seq,
+                            len
+                        );
+                        break;
+                    }
+                    tokio::time::sleep(backoff(attempt)).await;
+                    continue;
+                }
+                Ok(Err(e)) => {
+                    log_tag!(
+                        warn,
+                        "XH2",
+                        "uplink failed sid={} seq={} len={} attempt={}/{max_retries} err={:#} (retry)",
+                        sid8,
+                        seq,
+                        len,
+                        attempt,
+                        e
+                    );
+                    if attempt == max_retries {
+                        log_tag!(
+                            error,
+                            "XH2",
+                            "uplink dropped sid={} seq={} len={} after {max_retries} retries (transport)",
+                            sid8,
+                            seq,
+                            len
+                        );
+                        break;
+                    }
+                    tokio::time::sleep(backoff(attempt)).await;
+                    continue;
+                }
+                Ok(Ok(r)) => {
+                    let status = r.status();
+                    if status.is_success() {
+                        log_tag!(
+                            trace,
+                            "XH2",
+                            "uplink ack sid={} seq={} len={} status={}",
+                            sid8,
+                            seq,
+                            len,
+                            status
+                        );
+                        break;
+                    }
+                    if status.as_u16() == reject_status {
+                        log_tag!(
+                            warn,
+                            "XH2",
+                            "uplink backend rejected sid={} seq={} len={} status={} (NO retry, our reject)",
+                            sid8,
+                            seq,
+                            len,
+                            status
+                        );
+                        break;
+                    }
+                    log_tag!(
+                        warn,
+                        "XH2",
+                        "uplink rejected sid={} seq={} len={} status={} attempt={}/{max_retries} (retry, чужой)",
+                        sid8,
+                        seq,
+                        len,
+                        status,
+                        attempt
+                    );
+                    if attempt == max_retries {
+                        log_tag!(
+                            error,
+                            "XH2",
+                            "uplink dropped sid={} seq={} len={} status={} after {max_retries} retries",
+                            sid8,
+                            seq,
+                            len,
+                            status
+                        );
+                        break;
+                    }
+                    tokio::time::sleep(backoff(attempt)).await;
+                }
             }
         }
-
-        drop(send);
     });
 }
 
