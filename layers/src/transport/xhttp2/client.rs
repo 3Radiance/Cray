@@ -152,8 +152,8 @@ async fn post_seq(
             sr = sr.ready().await?;
             let req = build_post(&h2, &xh2, &sid, &seq.to_string())?;
             let (resp, mut send) = sr.send_request(req, false)?;
-            let _ = send.send_data(Bytes::new(), true);
-            hold_stream_refs(resp, send);
+            let _ = send.send_data(Bytes::new(), true)?;
+            hold_stream_refs(resp, send, seq, sid.clone(), 0);
             drop(sr);
             break;
         }
@@ -161,29 +161,75 @@ async fn post_seq(
         while buf.len() > MAX_BODY {
             sr = sr.ready().await?;
             let chunk = buf.split_to(MAX_BODY);
+            let len = chunk.len();
 
             let req = build_post(&h2, &xh2, &sid, &seq.to_string())?;
             let (resp, mut send) = sr.send_request(req, false)?;
-            let _ = send.send_data(chunk, true);
-            hold_stream_refs(resp, send);
+            let _ = send.send_data(chunk, true)?;
+            hold_stream_refs(resp, send, seq, sid.clone(), len);
             seq += 1;
         }
 
         if !buf.is_empty() {
             sr = sr.ready().await?;
+            let len = buf.len();
             let req = build_post(&h2, &xh2, &sid, &seq.to_string())?;
             let (resp, mut send) = sr.send_request(req, false)?;
-            let _ = send.send_data(buf, true);
-            hold_stream_refs(resp, send);
+            let _ = send.send_data(buf, true)?;
+            hold_stream_refs(resp, send, seq, sid.clone(), len);
             seq += 1;
         }
     }
     Ok(())
 }
 
-fn hold_stream_refs(resp: http2::client::ResponseFuture, send: http2::SendStream<Bytes>) {
+fn hold_stream_refs(
+    resp: http2::client::ResponseFuture,
+    send: http2::SendStream<Bytes>,
+    seq: u64,
+    sid: String,
+    len: usize,
+) {
     tokio::spawn(async move {
-        let _ = resp.await;
+        let sid8 = sid.get(..8).unwrap_or(&sid);
+        match resp.await {
+            Ok(r) => {
+                let status = r.status();
+                if status.is_success() {
+                    log_tag!(
+                        trace,
+                        "XH2",
+                        "uplink ack sid={} seq={} len={} status={}",
+                        sid8,
+                        seq,
+                        len,
+                        status
+                    );
+                } else {
+                    log_tag!(
+                        warn,
+                        "XH2",
+                        "uplink rejected sid={} seq={} len={} status={} (packet NOT delivered)",
+                        sid8,
+                        seq,
+                        len,
+                        status
+                    );
+                }
+            }
+            Err(e) => {
+                log_tag!(
+                    warn,
+                    "XH2",
+                    "uplink failed sid={} seq={} len={} err={:#} (packet NOT acked)",
+                    sid8,
+                    seq,
+                    len,
+                    e
+                );
+            }
+        }
+
         drop(send);
     });
 }
