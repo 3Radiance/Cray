@@ -27,7 +27,7 @@ fn clear_state() {
 }
 
 struct OneShot(Option<BoxedStream>);
-impl Incoming for OneShot {
+impl IncomingStream for OneShot {
     fn accept(&mut self) -> BoxFuture<'_, Option<BoxedStream>> {
         Box::pin(async move { self.0.take() })
     }

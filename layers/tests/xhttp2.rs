@@ -711,7 +711,7 @@ fn packet_layer(profile: &std::path::Path, side: Side) -> Box<dyn Layer> {
 fn spawn_server_handshake(
     layer: Box<dyn Layer>,
     wire: tokio::io::DuplexStream,
-) -> tokio::task::JoinHandle<BoxedIncoming> {
+) -> tokio::task::JoinHandle<BoxedIncomingStream> {
     tokio::spawn(async move {
         let mut cx = Cx::default();
         match layer
@@ -725,7 +725,7 @@ fn spawn_server_handshake(
     })
 }
 
-async fn packet_up_pair(tag: &str) -> (BoxedStream, BoxedStream, BoxedIncoming) {
+async fn packet_up_pair(tag: &str) -> (BoxedStream, BoxedStream, BoxedIncomingStream) {
     init_tracing();
     let profile = make_packet_profile(tag);
     let (client_wire, server_wire) = duplex(1 << 20);
