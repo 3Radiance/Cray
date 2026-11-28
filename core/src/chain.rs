@@ -42,8 +42,12 @@ pub(crate) fn build_entries(
         .collect()
 }
 
-fn feeds(gives: Port, takes: Port) -> bool {
-    matches!((gives, takes), (Port::Stream | Port::Streams, Port::Stream))
+pub(crate) fn feeds(gives: Port, takes: Port) -> bool {
+    matches!(
+        (gives, takes),
+        (Port::Stream | Port::Streams, Port::Stream)
+            | (Port::Datagram | Port::Datagrams, Port::Datagram)
+    )
 }
 pub(crate) fn check_links(entries: &[Entry], label: &str) -> Result<()> {
     let layers: Vec<&Entry> = entries
@@ -81,7 +85,9 @@ pub(crate) fn check_links_leg(entries: &[Entry], label: &str) -> Result<()> {
         .first()
         .ok_or_else(|| anyhow!("{label}: no layers"))?;
     ensure!(
-        first.layer.ports().takes == Port::Nothing || first.layer.ports().takes == Port::Stream,
+        first.layer.ports().takes == Port::Nothing
+            || first.layer.ports().takes == Port::Stream
+            || first.layer.ports().takes == Port::Datagram,
         "{label}: first layer '{}' must be a source (tcp, unix...)",
         first.name
     );
@@ -98,10 +104,6 @@ pub(crate) fn check_links_leg(entries: &[Entry], label: &str) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) fn feeds_stream(gives: Port) -> bool {
-    feeds(gives, Port::Stream)
-}
-
 pub(crate) fn last_stream_giver(entries: &[Entry]) -> Option<&Entry> {
     entries
         .iter()

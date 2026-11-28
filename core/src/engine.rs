@@ -1,6 +1,6 @@
 use crate::api::{BoxFuture, BuildCx, ConnectRequest, Input, Output, Port, Side};
 use crate::chain::{
-    Chain, Entry, build_entries, check_links, check_links_leg, check_requires, feeds_stream,
+    Chain, Entry, build_entries, check_links, check_links_leg, check_requires, feeds,
     last_stream_giver,
 };
 use crate::config::{AppConfig, Chain as ChainConf};
@@ -35,7 +35,7 @@ pub struct Engine {
     head: Option<Arc<Chain>>,
     head_stages: Option<Vec<Arc<Entry>>>,
     terminal: Entry,
-    pub dialer: Dialer,
+    dialer: Dialer,
 }
 
 pub(crate) async fn with_timeout<T>(
@@ -188,8 +188,8 @@ impl Engine {
             (None, true) => bail!("no terminal (protocol) layer in inbound or outbound"),
         };
         ensure!(
-            terminal.layer.ports().takes == Port::Stream,
-            "terminal layer '{}' must take a stream",
+            matches!(terminal.layer.ports().takes, Port::Stream | Port::Datagram),
+            "terminal layer '{}' must take a stream or datagram",
             terminal.name
         );
 
@@ -197,14 +197,17 @@ impl Engine {
         check_links(&dial, "outbound")?;
         let last = last_stream_giver(&head).expect("checked");
         ensure!(
-            feeds_stream(last.layer.ports().gives),
-            "inbound: last layer '{}' must give streams for the terminal",
-            last.name
+            feeds(last.layer.ports().gives, terminal.layer.ports().takes),
+            "inbound: last layer '{}' gives {:?}, but terminal '{}' takes {:?}",
+            last.name,
+            last.layer.ports().gives,
+            terminal.name,
+            terminal.layer.ports().takes
         );
         for e in &dial {
             ensure!(
-                e.layer.ports().gives == Port::Stream,
-                "outbound: layer '{}' must give a single stream (it is used for dialing)",
+                matches!(e.layer.ports().gives, Port::Stream | Port::Datagram),
+                "outbound: layer '{}' must give a single stream or datagram (it is used for dialing)",
                 e.name
             );
         }
@@ -222,8 +225,8 @@ impl Engine {
         stage_env.insert(key::<ConnectRequest>());
         for s in head_stages.iter().chain(dial_stages.iter()) {
             ensure!(
-                s.layer.ports().takes == Port::Stream,
-                "stage '{}' must take a stream",
+                matches!(s.layer.ports().takes, Port::Stream | Port::Datagram),
+                "stage '{}' must take a stream or datagram",
                 s.name
             );
             check_requires(std::slice::from_ref(s), &mut stage_env.clone(), "stage")?;
@@ -267,17 +270,20 @@ impl Engine {
             };
 
             ensure!(
-                terminal.layer.ports().takes == Port::Stream,
-                "terminal layer '{}' must take a stream",
+                matches!(terminal.layer.ports().takes, Port::Stream | Port::Datagram),
+                "terminal layer '{}' must take a stream or datagram",
                 terminal.name
             );
 
             check_links_leg(&inb, "inbound")?;
             let last = last_stream_giver(&inb).expect("checked");
             ensure!(
-                feeds_stream(last.layer.ports().gives),
-                "inbound: last layer '{}' must give streams for the terminal",
-                last.name
+                feeds(last.layer.ports().gives, terminal.layer.ports().takes),
+                "inbound: last layer '{}' gives {:?}, but terminal '{}' takes {:?}",
+                last.name,
+                last.layer.ports().gives,
+                terminal.name,
+                terminal.layer.ports().takes
             );
 
             let mut provided: HashSet<Key> = HashSet::new();
@@ -293,8 +299,8 @@ impl Engine {
             stage_env.insert(key::<ConnectRequest>());
             for s in head_protos.iter() {
                 ensure!(
-                    s.layer.ports().takes == Port::Stream,
-                    "stage '{}' must take a stream",
+                    matches!(s.layer.ports().takes, Port::Stream | Port::Datagram),
+                    "stage '{}' must take a stream or datagram",
                     s.name
                 );
                 check_requires(std::slice::from_ref(s), &mut stage_env.clone(), "stage")?;
@@ -321,16 +327,16 @@ impl Engine {
             let terminal = dial_protos.remove(0);
 
             ensure!(
-                terminal.layer.ports().takes == Port::Stream,
-                "terminal layer '{}' must take a stream",
+                matches!(terminal.layer.ports().takes, Port::Stream | Port::Datagram),
+                "terminal layer '{}' must take a stream or datagram",
                 terminal.name
             );
 
             check_links_leg(&dial, "outbound")?;
             for e in &dial {
                 ensure!(
-                    e.layer.ports().gives == Port::Stream,
-                    "outbound: layer '{}' must give a single stream (it is used for dialing)",
+                    matches!(e.layer.ports().gives, Port::Stream | Port::Datagram),
+                    "outbound: layer '{}' must give a single stream or datagram (it is used for dialing)",
                     e.name
                 );
             }
@@ -346,8 +352,8 @@ impl Engine {
             stage_env.insert(key::<ConnectRequest>());
             for s in dial_protos.iter() {
                 ensure!(
-                    s.layer.ports().takes == Port::Stream,
-                    "stage '{}' must take a stream",
+                    matches!(s.layer.ports().takes, Port::Stream | Port::Datagram),
+                    "stage '{}' must take a stream or datagram",
                     s.name
                 );
                 check_requires(std::slice::from_ref(s), &mut stage_env.clone(), "stage")?;
@@ -427,6 +433,18 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
                         let (eng, cx) = (eng.clone(), cx.clone());
                         tokio::spawn(async move {
                             if let Err(err) = drive(eng, i + 1, Input::Stream(s), cx).await {
+                                log_tag!(error, "CHAIN", "connection: {:#}", err);
+                            }
+                        });
+                    }
+                    Ok(())
+                }
+                Output::Datagram(s) => drive(eng, i + 1, Input::Datagram(s), cx).await,
+                Output::Datagrams(mut inc) => {
+                    while let Some(s) = inc.accept().await {
+                        let (eng, cx) = (eng.clone(), cx.clone());
+                        tokio::spawn(async move {
+                            if let Err(err) = drive(eng, i + 1, Input::Datagram(s), cx).await {
                                 log_tag!(error, "CHAIN", "connection: {:#}", err);
                             }
                         });
