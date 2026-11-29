@@ -1,6 +1,7 @@
-use crate::api::{BoxedDatagram, BoxedStream, ConnectRequest, DatagramDuplex, Input, Output};
+use crate::api::{BoxedDatagram, BoxedStream, ConnectRequest, Input, Output};
 use crate::chain::{Chain, Entry};
 use crate::cx::Cx;
+use crate::dgram::DatagramDuplex;
 use crate::engine::with_timeout;
 use crate::log_tag;
 use anyhow::{Result, anyhow, bail};

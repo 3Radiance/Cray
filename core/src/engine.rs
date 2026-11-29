@@ -1,10 +1,11 @@
-use crate::api::{BoxFuture, BuildCx, ConnectRequest, DatagramDuplex, Input, Output, Port, Side};
+use crate::api::{BoxFuture, BuildCx, ConnectRequest, Input, Output, Port, Side};
 use crate::chain::{
     Chain, Entry, build_entries, check_links, check_links_leg, check_requires, feeds,
     last_stream_giver,
 };
 use crate::config::{AppConfig, Chain as ChainConf};
 use crate::cx::{Cx, Key, key};
+use crate::dgram::DatagramDuplex;
 use crate::dial::Dialer;
 use crate::log_tag;
 use crate::registry::Registry;

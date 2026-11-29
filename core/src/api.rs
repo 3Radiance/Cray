@@ -1,13 +1,13 @@
 use crate::cx::{Cx, Key};
-use crate::log_tag;
 use anyhow::{Result, bail};
-use bytes::Bytes;
 use std::io;
 use std::task::{Context, Poll};
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{
+    future::{Future, poll_fn},
+    pin::Pin,
+    time::Duration,
+};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::mpsc;
-use tokio_util::sync::PollSender;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -26,76 +26,44 @@ pub trait IncomingDgram: Send {
 
 pub type BoxedIncomingDgram = Box<dyn IncomingDgram>;
 
-pub trait AsyncDatagramRead {
+pub trait AsyncDatagramRead: Send + Sync {
     fn poll_recv(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>>;
 }
 
-pub trait AsyncDatagramWrite {
+pub trait AsyncDatagramWrite: Send + Sync {
     fn poll_send(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<()>>;
 }
 
-pub struct DatagramDuplex {
-    tx: PollSender<Bytes>,
-    rx: mpsc::Receiver<Bytes>,
-}
-
-impl DatagramDuplex {
-    pub fn new(bound: usize) -> (Self, Self) {
-        let (a_tx, a_rx) = mpsc::channel(bound);
-        let (b_tx, b_rx) = mpsc::channel(bound);
-        (
-            Self {
-                tx: PollSender::new(a_tx),
-                rx: b_rx,
-            },
-            Self {
-                tx: PollSender::new(b_tx),
-                rx: a_rx,
-            },
-        )
-    }
-}
-
-impl AsyncDatagramRead for DatagramDuplex {
-    fn poll_recv(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        match Pin::new(&mut self.rx).poll_recv(cx) {
-            Poll::Ready(Some(msg)) => {
-                let n = msg.len().min(buf.remaining());
-                buf.put_slice(&msg[..n]);
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(None) => Poll::Ready(Ok(())),
-            Poll::Pending => Poll::Pending,
+pub trait AsyncDatagramReadExt: AsyncDatagramRead {
+    fn recv<'a>(
+        &'a mut self,
+        buf: &'a mut [u8],
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a
+    where
+        Self: Unpin,
+    {
+        async move {
+            let mut rb = ReadBuf::new(buf);
+            poll_fn(|cx| Pin::new(&mut *self).poll_recv(cx, &mut rb)).await?;
+            Ok(rb.filled().len())
         }
     }
 }
 
-impl AsyncDatagramWrite for DatagramDuplex {
-    fn poll_send(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<()>> {
-        match Pin::new(&mut self.tx).poll_reserve(cx) {
-            Poll::Ready(Ok(())) => {
-                let bytes = Bytes::copy_from_slice(buf);
-                if let Err(e) = Pin::new(&mut self.tx).send_item(bytes) {
-                    log_tag!(error, "DGRAM", "mpsc channel closed: {e}");
-                    Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        format!("DatagramDuplex mpsc channel closed: {e}"),
-                    )))
-                } else {
-                    Poll::Ready(Ok(()))
-                }
-            }
-            Poll::Ready(Err(e)) => {
-                log_tag!(error, "DGRAM", "mpsc send error: {e}");
-                Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    format!("DatagramDuplex mpsc send error: {e}"),
-                )))
-            }
-            Poll::Pending => Poll::Pending,
+pub trait AsyncDatagramWriteExt: AsyncDatagramWrite {
+    fn send<'a>(&'a mut self, buf: &'a [u8]) -> impl Future<Output = io::Result<()>> + Send + 'a
+    where
+        Self: Unpin,
+    {
+        async move {
+            poll_fn(|cx| Pin::new(&mut *self).poll_send(cx, buf)).await?;
+            Ok(())
         }
     }
 }
+
+impl<T: AsyncDatagramRead + ?Sized> AsyncDatagramReadExt for T {}
+impl<T: AsyncDatagramWrite + ?Sized> AsyncDatagramWriteExt for T {}
 
 pub trait AsyncDatagram: AsyncDatagramRead + AsyncDatagramWrite + Unpin + Send {}
 impl<T: AsyncDatagramRead + AsyncDatagramWrite + Unpin + Send> AsyncDatagram for T {}
