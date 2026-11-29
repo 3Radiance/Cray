@@ -102,7 +102,7 @@ impl UdpSocket {
         Self { inner: socket }
     }
 
-    pub async fn bind(addr: String) -> Result<Self> {
+    pub async fn bind(addr: impl ToSocketAddrs + Send) -> Result<Self> {
         let socket = TokioUdpSocket::bind(addr).await?;
         Ok(Self::new(socket))
     }
@@ -144,7 +144,7 @@ impl UdpSocket {
         self.inner.poll_send_to(cx, buf, target)
     }
 
-    pub async fn connect(&self, addr: String) -> Result<()> {
+    pub async fn connect(&self, addr: impl ToSocketAddrs + Send) -> Result<()> {
         let _ = TokioUdpSocket::connect(&self.inner, addr).await?;
         Ok(())
     }
