@@ -30,6 +30,7 @@ impl Dialer {
                 cx.put(target);
                 let mut input = Input::None;
                 for e in &chain.entries {
+                    log_tag!(debug, "CHAIN", "calling layer: {}", e.name);
                     match with_timeout(&e.name, e.timeout, e.layer.call(input, &mut cx)).await? {
                         Output::Stream(s) => input = Input::Stream(s),
                         Output::Datagram(s) => input = Input::Datagram(s),
@@ -46,6 +47,7 @@ impl Dialer {
                 c.put((**below).clone());
                 let st = stage.clone();
                 tokio::spawn(async move {
+                    log_tag!(debug, "CHAIN", "calling stage: {}", st.name);
                     if let Err(e) = st.layer.call(Input::Stream(Box::pin(b)), &mut c).await {
                         log_tag!(error, "CHAIN", "stage '{}': {:#}", st.name, e);
                     }
@@ -72,6 +74,7 @@ impl Dialer {
                 cx.put(target);
                 let mut input = Input::None;
                 for e in &chain.entries {
+                    log_tag!(debug, "CHAIN", "calling layer: {}", e.name);
                     match with_timeout(&e.name, e.timeout, e.layer.call(input, &mut cx)).await? {
                         Output::Stream(s) => input = Input::Stream(s),
                         Output::Datagram(s) => input = Input::Datagram(s),
@@ -88,6 +91,7 @@ impl Dialer {
                 c.put((**below).clone());
                 let st = stage.clone();
                 tokio::spawn(async move {
+                    log_tag!(debug, "CHAIN", "calling stage: {}", st.name);
                     if let Err(e) = st.layer.call(Input::Datagram(Box::pin(b)), &mut c).await {
                         log_tag!(error, "CHAIN", "stage '{}': {:#}", st.name, e);
                     }
