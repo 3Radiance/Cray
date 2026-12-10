@@ -1,6 +1,8 @@
 use cray_core::{
-    AsyncDatagramReadExt, AsyncDatagramWriteExt, BoxedDatagram, DatagramDuplex, UdpSocket,
+    AsyncDatagramReadExt, AsyncDatagramWriteExt, BoxedDatagram, DatagramDuplex, UdpListener,
+    UdpSocket,
 };
+use std::net::SocketAddr;
 use std::time::Duration;
 
 fn msg(i: usize, len: usize) -> Vec<u8> {
@@ -41,18 +43,17 @@ async fn duplex_keeps_boundaries_over_megabytes() {
 }
 
 #[tokio::test]
-async fn oversized_message_is_truncated_not_split() {
+async fn oversized_message_errors_and_drops() {
     let (mut a, mut b) = DatagramDuplex::new(8);
     a.send(&[9u8; 100]).await.unwrap();
     a.send(&[7u8; 5]).await.unwrap();
 
-    // small reader: first 10 bytes of the first message...
+    // small reader: oversized message errors instead of truncating...
     let mut small = [0u8; 10];
-    let n = b.recv(&mut small).await.unwrap();
-    assert_eq!(n, 10);
-    assert_eq!(&small, &[9u8; 10]);
+    let e = b.recv(&mut small).await.unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
 
-    // ...and the next recv yields the NEXT message, not the remainder.
+    // ...the oversized message is dropped, next recv yields the NEXT message.
     let mut buf = [0u8; 64];
     let n = b.recv(&mut buf).await.unwrap();
     assert_eq!(n, 5);
@@ -60,13 +61,13 @@ async fn oversized_message_is_truncated_not_split() {
 }
 
 #[tokio::test]
-async fn dropped_peer_means_eof_and_broken_pipe() {
+async fn dropped_peer_means_broken_pipe() {
     let (mut a, b) = DatagramDuplex::new(8);
     drop(b);
 
     let mut buf = [0u8; 64];
-    let n = a.recv(&mut buf).await.unwrap();
-    assert_eq!(n, 0, "expected EOF after peer drop");
+    let e = a.recv(&mut buf).await.unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
 
     let r = a.send(b"hi").await;
     assert!(r.is_err(), "expected BrokenPipe after peer drop");
@@ -116,14 +117,14 @@ async fn empty_datagram_roundtrips_as_zero() {
 }
 
 #[tokio::test]
-async fn zero_sized_read_buffer_consumes_message() {
+async fn zero_sized_read_buffer_errors_and_consumes_message() {
     let (mut a, mut b) = DatagramDuplex::new(8);
     a.send(&[1u8; 10]).await.unwrap();
     a.send(&[2u8; 5]).await.unwrap();
 
     let mut empty: [u8; 0] = [];
-    let n = b.recv(&mut empty).await.unwrap();
-    assert_eq!(n, 0);
+    let e = b.recv(&mut empty).await.unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
 
     let mut buf = [0u8; 64];
     let n = b.recv(&mut buf).await.unwrap();
@@ -255,4 +256,160 @@ async fn udp_generic_echo_over_traits() {
     let mut back = [0u8; 64];
     let n = udp_recv(&mut a, &mut back).await;
     assert_eq!(&back[..n], b"echo-me");
+}
+
+// --- UdpListener (virtual sessions over one real socket) ---
+
+const LISTENER_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn bind_listener() -> (UdpListener, SocketAddr) {
+    let l = UdpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    (l, addr)
+}
+
+async fn new_client(server: SocketAddr) -> UdpSocket {
+    let c = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    c.connect(server).await.unwrap();
+    c
+}
+
+async fn accept_one(l: &mut UdpListener) -> (SocketAddr, cray_core::DatagramDuplex) {
+    tokio::time::timeout(LISTENER_TIMEOUT, l.accept())
+        .await
+        .expect("accept timed out")
+        .unwrap()
+}
+
+async fn server_recv(d: &mut cray_core::DatagramDuplex, buf: &mut [u8]) -> usize {
+    tokio::time::timeout(LISTENER_TIMEOUT, d.recv(buf))
+        .await
+        .expect("server recv timed out")
+        .unwrap()
+}
+
+async fn client_recv(c: &UdpSocket, buf: &mut [u8]) -> (usize, SocketAddr) {
+    tokio::time::timeout(LISTENER_TIMEOUT, c.recv_from(buf))
+        .await
+        .expect("client recv timed out")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn listener_accept_yields_peer_addr_and_first_packet() {
+    let (mut listener, server_addr) = bind_listener().await;
+    let mut client = new_client(server_addr).await;
+    let client_addr = client.local_addr().unwrap();
+
+    client.send(b"hello").await.unwrap();
+
+    let (peer, mut session) = accept_one(&mut listener).await;
+    assert_eq!(peer, client_addr, "accept must report real peer addr");
+
+    let mut buf = [0u8; 64];
+    let n = server_recv(&mut session, &mut buf).await;
+    assert_eq!(&buf[..n], b"hello");
+}
+
+#[tokio::test]
+async fn listener_session_echoes_back_to_same_peer() {
+    let (mut listener, server_addr) = bind_listener().await;
+    let mut client = new_client(server_addr).await;
+
+    client.send(b"ping").await.unwrap();
+    let (_, mut session) = accept_one(&mut listener).await;
+
+    let mut buf = [0u8; 64];
+    let n = server_recv(&mut session, &mut buf).await;
+    assert_eq!(&buf[..n], b"ping");
+
+    // server -> client goes through the per-session forwarder
+    session.send(b"pong").await.unwrap();
+
+    let mut back = [0u8; 64];
+    let (n, from) = client_recv(&client, &mut back).await;
+    assert_eq!(&back[..n], b"pong");
+    assert_eq!(from, server_addr);
+}
+
+#[tokio::test]
+async fn listener_second_packet_from_same_peer_reuses_session() {
+    let (mut listener, server_addr) = bind_listener().await;
+    let mut client = new_client(server_addr).await;
+
+    client.send(b"one").await.unwrap();
+    let (_, mut session) = accept_one(&mut listener).await;
+    let mut buf = [0u8; 64];
+    let n = server_recv(&mut session, &mut buf).await;
+    assert_eq!(&buf[..n], b"one");
+
+    // second packet must land in the SAME session, not produce a new accept
+    client.send(b"two").await.unwrap();
+    let n = server_recv(&mut session, &mut buf).await;
+    assert_eq!(&buf[..n], b"two");
+
+    let again = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+    assert!(again.is_err(), "no second accept expected for known peer");
+}
+
+#[tokio::test]
+async fn listener_two_clients_get_separate_sessions() {
+    let (mut listener, server_addr) = bind_listener().await;
+    let mut a = new_client(server_addr).await;
+    let mut b = new_client(server_addr).await;
+    let a_addr = a.local_addr().unwrap();
+    let b_addr = b.local_addr().unwrap();
+    assert_ne!(a_addr, b_addr);
+
+    a.send(b"a1").await.unwrap();
+    let (peer_a, mut sess_a) = accept_one(&mut listener).await;
+    assert_eq!(peer_a, a_addr);
+
+    b.send(b"b1").await.unwrap();
+    let (peer_b, mut sess_b) = accept_one(&mut listener).await;
+    assert_eq!(peer_b, b_addr);
+
+    // packets must not cross between sessions
+    a.send(b"a2").await.unwrap();
+    b.send(b"b2").await.unwrap();
+
+    let mut buf = [0u8; 64];
+    let n = server_recv(&mut sess_a, &mut buf).await;
+    assert_eq!(&buf[..n], b"a1");
+    let n = server_recv(&mut sess_a, &mut buf).await;
+    assert_eq!(&buf[..n], b"a2");
+
+    let n = server_recv(&mut sess_b, &mut buf).await;
+    assert_eq!(&buf[..n], b"b1");
+    let n = server_recv(&mut sess_b, &mut buf).await;
+    assert_eq!(&buf[..n], b"b2");
+
+    // replies go back to the right peer
+    sess_a.send(b"for-a").await.unwrap();
+    sess_b.send(b"for-b").await.unwrap();
+
+    let mut back = [0u8; 64];
+    let (n, _) = client_recv(&a, &mut back).await;
+    assert_eq!(&back[..n], b"for-a");
+    let (n, _) = client_recv(&b, &mut back).await;
+    assert_eq!(&back[..n], b"for-b");
+}
+
+#[tokio::test]
+async fn listener_session_keeps_datagram_boundaries() {
+    let (mut listener, server_addr) = bind_listener().await;
+    let mut client = new_client(server_addr).await;
+
+    let lens = [1usize, 7, 64, 512, 1400];
+    for (i, &len) in lens.iter().enumerate() {
+        client.send(&vec![i as u8; len]).await.unwrap();
+    }
+
+    let (_, mut session) = accept_one(&mut listener).await;
+    let mut buf = vec![0u8; 65535];
+    for (i, &len) in lens.iter().enumerate() {
+        let n = server_recv(&mut session, &mut buf).await;
+        assert_eq!(n, len, "datagram {i} glued or split");
+        assert_eq!(&buf[..n], &vec![i as u8; len][..]);
+    }
 }
