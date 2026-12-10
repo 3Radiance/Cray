@@ -100,19 +100,6 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
             continue;
         }
 
-        if chain.inbound.is_none() || chain.outbound.is_none() {
-            if let Some(tag) = &chain.tag {
-                let key = tag.to_lowercase();
-                if TAG.contains_key(&key) {
-                    bail!("duplicate tag '{tag}'");
-                }
-                TAG.insert(key, None);
-            } else {
-                bail!("Chain: {}, need tag", chain.name)
-            }
-            continue;
-        }
-
         if let Some(tag) = &chain.tag {
             let key = tag.to_lowercase();
             if TAG.contains_key(&key) {
@@ -415,15 +402,14 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
                 Dialer::None => {}
                 _ => cx.put(eng.dialer.clone()),
             }
+            log_tag!(debug, "CHAIN", "calling layer: {}", eng.terminal.name);
             return match eng.terminal.layer.call(input, &mut cx).await? {
                 Output::Done => Ok(()),
                 _ => bail!("terminal layer '{}' must give Done", eng.terminal.name),
             };
         } else {
-            let (Some(head), Some(head_stages)) = (eng.head.as_ref(), eng.head_stages.as_ref())
-            else {
-                unreachable!("checked above")
-            };
+            let head = eng.head.clone().unwrap();
+            let head_stages = eng.head_stages.clone().unwrap();
             let Some(e) = head.entries.get(i) else {
                 let mut input = input;
                 for (k, st) in head_stages.iter().enumerate() {
@@ -437,6 +423,7 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
                     let inp = std::mem::replace(&mut input, a);
                     let st = st.clone();
                     tokio::spawn(async move {
+                        log_tag!(debug, "CHAIN", "calling stage: {}", st.name);
                         if let Err(e) = st.layer.call(inp, &mut c).await {
                             log_tag!(error, "CHAIN", "stage '{}': {:#}", st.name, e);
                         }
@@ -446,6 +433,7 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
                     Dialer::None => {}
                     _ => cx.put(eng.dialer.clone()),
                 }
+                log_tag!(debug, "CHAIN", "calling layer: {}", eng.terminal.name);
                 return match eng.terminal.layer.call(input, &mut cx).await? {
                     Output::Done => Ok(()),
                     _ => bail!("terminal layer '{}' must give Done", eng.terminal.name),
