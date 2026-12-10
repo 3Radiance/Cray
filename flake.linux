@@ -18,7 +18,7 @@
           targets = [ "x86_64-unknown-linux-musl" ];
         };
 
-        proxyUrl = "http://127.0.0.1:10808";
+        proxyUrl = "http://127.0.0.1:10811";
         fhs = pkgs.buildFHSEnv {
           name = "cray-fhs";
 

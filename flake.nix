@@ -19,7 +19,7 @@
   extensions = [ "rust-src" "rust-analyzer" ];
 });
 
-        proxyUrl = "http://127.0.0.1:10808";
+        proxyUrl = "http://127.0.0.1:10811";
 
         fhs = pkgs.buildFHSEnv {
           name = "fhs-rust-env";
