@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use clap::Parser;
-use cray_core::{AppConfig, Cx, Input, Registry, build_chains, log_tag};
+use cray_core::{AppConfig, Cx, Input, Registry, build_chains, log::init_logging, log_tag};
 
 #[derive(Parser)]
 struct Args {
@@ -13,11 +13,7 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+    init_logging();
 
     let args = Args::parse();
 
