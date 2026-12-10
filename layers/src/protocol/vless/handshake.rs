@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use bytes::{BufMut, BytesMut};
 use cray_core::ConnectRequest;
 use std::net::IpAddr;
@@ -46,9 +46,7 @@ where
     let mut recv_uuid = [0u8; 16];
     plain.read_exact(&mut recv_uuid).await?;
 
-    if recv_uuid != uuid {
-        bail!("Invalid UUID")
-    }
+    ensure!(btls::memcmp::eq(&recv_uuid, uuid), "bad uuid");
 
     let mut skip_buf = [0u8; 2];
     plain.read_exact(&mut skip_buf).await?;
