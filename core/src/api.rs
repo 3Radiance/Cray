@@ -1,6 +1,9 @@
 use crate::cx::{Cx, Key};
+use crate::engine::Slot;
 use anyhow::{Result, bail};
+use dashmap::DashMap;
 use std::io;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::{
     future::{Future, poll_fn},
@@ -82,9 +85,10 @@ pub enum Side {
     Outbound,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 pub struct BuildCx {
     pub side: Side,
+    pub chains: Arc<DashMap<String, Slot>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

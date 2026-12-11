@@ -11,26 +11,15 @@ use crate::log_tag;
 use crate::registry::Registry;
 use anyhow::{Result, anyhow, bail, ensure};
 use dashmap::DashMap;
+use std::sync::OnceLock;
 use std::{
     collections::HashSet,
     future::Future,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
-pub static TAG: LazyLock<DashMap<String, Option<Arc<Engine>>>> = LazyLock::new(DashMap::new);
-
-pub fn get_eng(tag: &String) -> Result<Arc<Engine>> {
-    let eng = TAG
-        .get(&tag.to_lowercase())
-        .map(|r| r.value().clone().unwrap())
-        .ok_or_else(|| anyhow!("unknown tag '{}'", tag))?;
-    Ok(eng)
-}
-
-pub fn check_eng(tag: &str) -> bool {
-    TAG.contains_key(&tag.to_lowercase())
-}
+pub type Slot = Arc<OnceLock<Arc<Engine>>>;
 
 pub struct Engine {
     head: Option<Arc<Chain>>,
@@ -88,13 +77,18 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
         .ok_or_else(|| anyhow!("no chain named 'main'"))?;
 
     if main.tag.is_some() {
-        bail!("Main chain dont need tag remove this")
-    }
-    if main.inbound.is_none() || main.outbound.is_none() {
-        bail!("Main chain need inbound and outbound")
+        bail!("The main chain must not have a tag");
     }
 
-    TAG.clear();
+    if main.inbound.is_none() || main.outbound.is_none() {
+        bail!("The main chain must have both inbound and outbound");
+    }
+
+    let chains: Arc<DashMap<String, Slot>> = Arc::new(DashMap::new());
+    let bcx = |side| BuildCx {
+        side,
+        chains: chains.clone(),
+    };
     for chain in &cfg.chains {
         if chain.name.eq_ignore_ascii_case("main") {
             continue;
@@ -102,10 +96,10 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
 
         if let Some(tag) = &chain.tag {
             let key = tag.to_lowercase();
-            if TAG.contains_key(&key) {
+            if chains.contains_key(&key) {
                 bail!("duplicate tag '{tag}'");
             }
-            TAG.insert(key, None);
+            chains.insert(key, Arc::new(OnceLock::new()));
         } else {
             bail!("Chain: {}, need tag", chain.name)
         }
@@ -118,7 +112,7 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
         if chain.inbound.is_none() || chain.outbound.is_none() {
             if let Some(tag) = &chain.tag {
                 let key = tag.to_lowercase();
-                let eng = Engine::build_leg(chain, reg)?;
+                let eng = Engine::build_leg(chain, reg, bcx)?;
                 log_tag!(
                     info,
                     "CHAIN",
@@ -126,7 +120,10 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
                     chain.name,
                     tag
                 );
-                TAG.insert(key, Some(Arc::new(eng)));
+                if let Some(slot) = chains.get(&key) {
+                    slot.set(Arc::new(eng))
+                        .map_err(|_| anyhow!("Failed set eng in slot"))?;
+                }
             } else {
                 bail!("Chain: {}, need tag", chain.name)
             }
@@ -135,7 +132,7 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
 
         if let Some(tag) = &chain.tag {
             let key = tag.to_lowercase();
-            let eng = Engine::build(chain, reg)?;
+            let eng = Engine::build(chain, reg, bcx)?;
             log_tag!(
                 info,
                 "CHAIN",
@@ -143,13 +140,16 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
                 chain.name,
                 tag
             );
-            TAG.insert(key, Some(Arc::new(eng)));
+            if let Some(slot) = chains.get(&key) {
+                slot.set(Arc::new(eng))
+                    .map_err(|_| anyhow!("Failed set eng in slot"))?;
+            }
         } else {
             bail!("Chain: {}, need tag", chain.name)
         }
     }
 
-    let main_built = Engine::build(main, reg)?;
+    let main_built = Engine::build(main, reg, bcx)?;
     log_tag!(
         info,
         "CHAIN",
@@ -161,8 +161,7 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
 }
 
 impl Engine {
-    pub fn build(cfg: &ChainConf, reg: &Registry) -> Result<Engine> {
-        let bcx = |side| BuildCx { side };
+    pub fn build(cfg: &ChainConf, reg: &Registry, bcx: impl Fn(Side) -> BuildCx) -> Result<Engine> {
         let mut head = build_entries(
             &cfg.inbound.as_ref().unwrap().layers,
             &bcx(Side::Inbound),
@@ -253,12 +252,13 @@ impl Engine {
         drive(self, 0, input, cx.clone()).await
     }
 
-    pub fn build_leg(cfg: &ChainConf, reg: &Registry) -> Result<Engine> {
+    pub fn build_leg(
+        cfg: &ChainConf,
+        reg: &Registry,
+        bcx: impl Fn(Side) -> BuildCx,
+    ) -> Result<Engine> {
         if let Some(inb) = &cfg.inbound {
-            let bcx = BuildCx {
-                side: Side::Inbound,
-            };
-            let mut inb = build_entries(&inb.layers, &bcx, reg, cfg)?;
+            let mut inb = build_entries(&inb.layers, &bcx(Side::Inbound), reg, cfg)?;
             let mut head_protos = split_protocols(&mut inb, "inbound")?;
             let terminal = if let Some(t) = head_protos.pop() {
                 t
@@ -313,11 +313,7 @@ impl Engine {
         }
 
         if let Some(out) = &cfg.outbound {
-            let bcx = BuildCx {
-                side: Side::Outbound,
-            };
-
-            let mut dial = build_entries(&out.layers, &bcx, reg, cfg)?;
+            let mut dial = build_entries(&out.layers, &bcx(Side::Outbound), reg, cfg)?;
             let mut dial_protos = split_protocols(&mut dial, "outbound")?;
             if dial_protos.is_empty() {
                 bail!("failed get terminal in the chain")
