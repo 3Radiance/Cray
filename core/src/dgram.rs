@@ -307,7 +307,7 @@ impl UdpListener {
         if let Some((addr, dup)) = self.accept_rx.recv().await {
             Ok((addr, dup))
         } else {
-            Err(anyhow::anyhow!("Failed to recv"))
+            Err(anyhow::anyhow!("udp listener closed"))
         }
     }
 
