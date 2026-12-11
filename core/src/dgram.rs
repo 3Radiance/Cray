@@ -1,5 +1,5 @@
 use crate::api::{AsyncDatagramRead, AsyncDatagramWrite};
-use crate::{AsyncDatagramReadExt, AsyncDatagramWriteExt, log_tag};
+use crate::log_tag;
 use anyhow::Result;
 use bytes::Bytes;
 use dashmap::DashMap;
@@ -13,6 +13,9 @@ use std::task::{Context, Poll};
 use tokio::io::ReadBuf;
 use tokio::net::{ToSocketAddrs, UdpSocket as TokioUdpSocket};
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::task::JoinSet;
+use tokio::time::{Duration, Instant};
 use tokio_util::sync::PollSender;
 
 pub struct DatagramDuplex {
@@ -23,6 +26,16 @@ pub struct DatagramDuplex {
 #[derive(Clone)]
 pub struct DatagramTx {
     tx: PollSender<Bytes>,
+}
+
+impl DatagramTx {
+    pub fn try_send(&self, data: &[u8]) -> Result<(), TrySendError<()>> {
+        let Some(tx) = self.tx.get_ref() else {
+            return Err(TrySendError::Closed(()));
+        };
+        tx.try_reserve()?.send(Bytes::copy_from_slice(data));
+        Ok(())
+    }
 }
 
 pub struct DatagramRx {
@@ -105,7 +118,7 @@ impl AsyncDatagramRead for DatagramRx {
             }
             Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
-                format!("DatagramDuplex mpsc channel closed"),
+                "DatagramDuplex mpsc channel closed",
             ))),
             Poll::Pending => Poll::Pending,
         }
@@ -198,25 +211,51 @@ impl AsyncDatagramWrite for UdpSocket {
 
 pub struct UdpListener {
     socket: Arc<UdpSocket>,
-    sessions: Arc<DashMap<SocketAddr, DatagramTx>>,
-    accept_tx: Arc<mpsc::Sender<(SocketAddr, DatagramDuplex)>>,
+    sessions: Arc<DashMap<SocketAddr, Session>>,
     accept_rx: mpsc::Receiver<(SocketAddr, DatagramDuplex)>,
+    tasks: JoinSet<()>,
+}
+
+struct Session {
+    tx: DatagramTx,
+    last: Instant,
+}
+
+impl Session {
+    pub fn new(dup: DatagramTx) -> Self {
+        Self {
+            tx: dup,
+            last: Instant::now(),
+        }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.last.elapsed()
+    }
+
+    pub fn touch(&mut self) {
+        self.last = Instant::now()
+    }
 }
 
 impl UdpListener {
-    fn new(sock: UdpSocket) -> Self {
+    fn new(sock: UdpSocket) -> (Self, mpsc::Sender<(SocketAddr, DatagramDuplex)>) {
         let (tx, rx) = mpsc::channel(64);
-        Self {
-            socket: Arc::new(sock),
-            sessions: Arc::new(DashMap::new()),
-            accept_rx: rx,
-            accept_tx: Arc::new(tx),
-        }
+        (
+            Self {
+                socket: Arc::new(sock),
+                sessions: Arc::new(DashMap::new()),
+                accept_rx: rx,
+                tasks: JoinSet::new(),
+            },
+            tx,
+        )
     }
     pub async fn bind(addr: impl ToSocketAddrs + Send) -> Result<Self> {
         let socket = UdpSocket::bind(addr).await?;
-        let l = Self::new(socket);
-        l.start_accept();
+        let (mut l, tx) = Self::new(socket);
+        l.start_accept(tx);
+        l.gc();
         Ok(l)
     }
 
@@ -224,44 +263,41 @@ impl UdpListener {
         self.socket.local_addr()
     }
 
-    fn start_accept(&self) {
+    fn start_accept(&mut self, tx: mpsc::Sender<(SocketAddr, DatagramDuplex)>) {
         let sock = self.socket.clone();
         let sessions = self.sessions.clone();
-        let tx = self.accept_tx.clone();
-        tokio::spawn(async move {
+        self.tasks.spawn(async move {
             let mut vec = [0u8; 65535];
+            let mut senders = JoinSet::new();
             loop {
+                while senders.try_join_next().is_some() {}
                 if let Some((n, addr)) = unpack_or_log(sock.recv_from(&mut vec).await) {
-                    if sessions.contains_key(&addr) {
-                        let mut lc_tx;
-                        {
-                            if let Some(t) = sessions.get_mut(&addr) {
-                                lc_tx = t.clone();
-                            } else {
-                                continue;
+                    let existing = sessions.get(&addr).map(|t| t.tx.clone());
+                    if let Some(s) = existing {
+                        match s.try_send(&vec[..n]) {
+                            Ok(()) | Err(TrySendError::Full(())) => {
+                                if let Some(mut s) = sessions.get_mut(&addr) {
+                                    s.touch();
+                                }
+                            }
+                            Err(TrySendError::Closed(())) => {
+                                sessions.remove(&addr);
                             }
                         }
-                        let se = unpack_or_log(lc_tx.send(&vec[..n]).await);
-                        if se.is_none() {
-                            sessions.remove(&addr);
-                            continue;
-                        }
-                    } else {
-                        let (mut a, b) = DatagramDuplex::new(64);
-                        let se = unpack_or_log(tx.send((addr, b)).await);
-                        if se.is_none() {
-                            continue;
-                        }
-                        let se = unpack_or_log(a.send(&vec[..n]).await);
-                        if se.is_none() {
-                            continue;
-                        }
-                        let (ses_tx, ses_rx) = a.into_parts();
-                        sessions.insert(addr, ses_tx);
-                        start_send(sock.clone(), ses_rx, addr, sessions.clone());
+                        continue;
                     }
-                } else {
-                    continue;
+
+                    let (a, b) = DatagramDuplex::new(64);
+                    let (ses_tx, ses_rx) = a.into_parts();
+                    let session = Session::new(ses_tx);
+                    if session.tx.try_send(&vec[..n]).is_err() {
+                        continue;
+                    }
+                    if tx.try_send((addr, b)).is_err() {
+                        continue;
+                    }
+                    sessions.insert(addr, session);
+                    start_send(sock.clone(), ses_rx, addr, sessions.clone(), &mut senders);
                 }
             }
         });
@@ -269,10 +305,22 @@ impl UdpListener {
 
     pub async fn accept(&mut self) -> Result<(SocketAddr, DatagramDuplex)> {
         if let Some((addr, dup)) = self.accept_rx.recv().await {
-            return Ok((addr, dup));
+            Ok((addr, dup))
         } else {
-            Err(anyhow::anyhow!("Failed to get recv"))
+            Err(anyhow::anyhow!("Failed to recv"))
         }
+    }
+
+    fn gc(&mut self) {
+        let sessions = self.sessions.clone();
+        let timeout = Duration::from_secs(120);
+        self.tasks.spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(10));
+            loop {
+                tick.tick().await;
+                sessions.retain(|_, s| s.elapsed() < timeout);
+            }
+        });
     }
 }
 
@@ -280,21 +328,23 @@ fn start_send(
     sock: Arc<UdpSocket>,
     mut a: DatagramRx,
     target: SocketAddr,
-    sessions: Arc<DashMap<SocketAddr, DatagramTx>>,
+    sessions: Arc<DashMap<SocketAddr, Session>>,
+    tasks: &mut JoinSet<()>,
 ) {
-    tokio::spawn(async move {
-        let mut vec = [0u8; 65535];
+    tasks.spawn(async move {
         loop {
-            let n = unpack_or_log(a.recv(&mut vec).await);
-            if n.is_none() {
+            let Some(data) = a.rx.recv().await else {
+                sessions.remove_if(&target, |_, t| {
+                    t.tx.tx.get_ref().is_none_or(|s| s.is_closed())
+                });
+                break;
+            };
+            if unpack_or_log(sock.send_to(&data, target).await).is_none() {
                 sessions.remove(&target);
                 break;
             }
-            let n = n.unwrap();
-            let n = unpack_or_log(sock.send_to(&vec[..n], target).await);
-            if n.is_none() {
-                sessions.remove(&target);
-                break;
+            if let Some(mut s) = sessions.get_mut(&target) {
+                s.touch();
             }
         }
     });
