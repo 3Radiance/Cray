@@ -413,3 +413,182 @@ async fn listener_session_keeps_datagram_boundaries() {
         assert_eq!(&buf[..n], &vec![i as u8; len][..]);
     }
 }
+
+#[tokio::test]
+async fn listener_slow_session_consumer_drops_tail_keeps_order() {
+    let (mut listener, server_addr) = bind_listener().await;
+    let mut client = new_client(server_addr).await;
+
+    // flood while nobody reads the session: the loop must not stall.
+    // The drain below runs concurrently with the loop, so the exact
+    // count depends on relative speeds; what must hold deterministically:
+    // head packet is never lost, order is preserved, no dups.
+    const FLOOD: u32 = 200;
+    for i in 0..FLOOD {
+        client.send(&i.to_be_bytes()).await.unwrap();
+    }
+
+    let (_, mut session) = accept_one(&mut listener).await;
+
+    let mut got = Vec::new();
+    let mut buf = [0u8; 64];
+    loop {
+        match tokio::time::timeout(Duration::from_millis(300), session.recv(&mut buf)).await {
+            Ok(Ok(n)) => got.push(u32::from_be_bytes(buf[..n].try_into().unwrap())),
+            _ => break,
+        }
+    }
+    assert!(!got.is_empty(), "at least the head packet must arrive");
+    assert_eq!(got[0], 0, "head packet is never dropped");
+    assert!(got.len() as u32 <= FLOOD, "no duplicates allowed");
+    for w in got.windows(2) {
+        assert!(w[0] < w[1], "order must be preserved, got {got:?}");
+    }
+}
+
+#[tokio::test]
+async fn datagram_tx_try_send_full_and_closed() {
+    use tokio::sync::mpsc::error::TrySendError;
+
+    let (a, mut peer) = cray_core::DatagramDuplex::new(2);
+    let (tx, rx) = a.into_parts();
+    // NOTE: `peer` must stay alive: tx feeds peer's buffer; dropping peer
+    // would turn every try_send into Closed instead of Full.
+
+    // bound 2: two try_sends fit, third reports Full (drop-tail signal)
+    tx.try_send(b"a").unwrap();
+    tx.try_send(b"b").unwrap();
+    assert!(matches!(tx.try_send(b"c"), Err(TrySendError::Full(()))));
+
+    // draining one slot makes room again
+    let mut buf = [0u8; 64];
+    let n = tokio::time::timeout(LISTENER_TIMEOUT, peer.recv(&mut buf))
+        .await
+        .expect("peer recv timed out")
+        .unwrap();
+    assert_eq!(&buf[..n], b"a");
+    tx.try_send(b"c").unwrap();
+
+    // dropping the receiver turns try_send into Closed
+    drop(peer);
+    drop(rx);
+    assert!(matches!(tx.try_send(b"d"), Err(TrySendError::Closed(()))));
+}
+
+#[tokio::test]
+async fn listener_slow_consumer_does_not_block_other_peers() {
+    let (mut listener, server_addr) = bind_listener().await;
+    let mut a = new_client(server_addr).await;
+    let mut b = new_client(server_addr).await;
+
+    // A floods while nobody reads its session.
+    for i in 0..200u32 {
+        a.send(&i.to_be_bytes()).await.unwrap();
+    }
+    // B sends a single packet after the flood.
+    b.send(b"b1").await.unwrap();
+
+    // both sessions must still be accepted promptly: A's full channel
+    // must not stall the demux loop.
+    let (peer_a, mut sess_a) = accept_one(&mut listener).await;
+    assert_eq!(peer_a, a.local_addr().unwrap());
+    let (peer_b, mut sess_b) = accept_one(&mut listener).await;
+    assert_eq!(peer_b, b.local_addr().unwrap());
+
+    let mut buf = [0u8; 64];
+    let n = server_recv(&mut sess_b, &mut buf).await;
+    assert_eq!(&buf[..n], b"b1");
+
+    // and the way back still works
+    sess_b.send(b"for-b").await.unwrap();
+    let (n, _) = client_recv(&b, &mut buf).await;
+    assert_eq!(&buf[..n], b"for-b");
+
+    // A's head window is intact
+    let n = server_recv(&mut sess_a, &mut buf).await;
+    assert_eq!(&buf[..n], &0u32.to_be_bytes());
+}
+
+#[tokio::test]
+async fn listener_drop_tears_down_sessions() {
+    let (mut listener, server_addr) = bind_listener().await;
+    let mut client = new_client(server_addr).await;
+
+    client.send(b"one").await.unwrap();
+    let (_, mut session) = accept_one(&mut listener).await;
+    let mut buf = [0u8; 64];
+    let n = server_recv(&mut session, &mut buf).await;
+    assert_eq!(&buf[..n], b"one");
+
+    // tasks live in the listener's JoinSets: dropping it aborts the demux
+    // loop and the per-session forwarders, the app side observes closed
+    // channels. Sleep lets the aborts land before probing.
+    drop(listener);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let e = session.recv(&mut buf).await.unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
+    let e = session.send(b"late").await.unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
+}
+
+#[tokio::test]
+async fn listener_gc_drops_idle_session() {
+    // frozen clock: Session uses tokio Instant, so advance() drives the
+    // 10s GC interval / 120s idle timeout without real waiting.
+    tokio::time::pause();
+
+    let (mut listener, server_addr) = bind_listener().await;
+    let mut client = new_client(server_addr).await;
+
+    client.send(b"one").await.unwrap();
+    let (peer, mut old) = accept_one(&mut listener).await;
+    assert_eq!(peer, client.local_addr().unwrap());
+    let mut buf = [0u8; 64];
+    let n = server_recv(&mut old, &mut buf).await;
+    assert_eq!(&buf[..n], b"one");
+
+    // outlive the idle timeout: the GC must reap the session.
+    tokio::time::advance(Duration::from_secs(130)).await;
+
+    // the reaped session reports a closed channel...
+    let e = old.recv(&mut buf).await.unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
+
+    // ...and the next packet from the same peer starts a fresh session.
+    client.send(b"two").await.unwrap();
+    let (peer2, mut fresh) = accept_one(&mut listener).await;
+    assert_eq!(peer2, peer);
+    let n = server_recv(&mut fresh, &mut buf).await;
+    assert_eq!(&buf[..n], b"two");
+}
+
+#[tokio::test]
+async fn listener_gc_keeps_active_session() {
+    tokio::time::pause();
+
+    let (mut listener, server_addr) = bind_listener().await;
+    let mut client = new_client(server_addr).await;
+
+    client.send(b"one").await.unwrap();
+    let (peer, mut session) = accept_one(&mut listener).await;
+    assert_eq!(peer, client.local_addr().unwrap());
+    let mut buf = [0u8; 64];
+    let n = server_recv(&mut session, &mut buf).await;
+    assert_eq!(&buf[..n], b"one");
+
+    // keepalive well inside the idle timeout, across many GC ticks.
+    for i in 0..4u32 {
+        client.send(&i.to_be_bytes()).await.unwrap();
+        tokio::time::advance(Duration::from_secs(25)).await;
+        let n = server_recv(&mut session, &mut buf).await;
+        assert_eq!(&buf[..n], &i.to_be_bytes());
+    }
+
+    // still the same session: no second accept pending.
+    let (res, _) = tokio::join!(
+        tokio::time::timeout(Duration::from_millis(200), listener.accept()),
+        tokio::time::advance(Duration::from_millis(200)),
+    );
+    assert!(res.is_err(), "active session must not be re-created");
+}
