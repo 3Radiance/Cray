@@ -1,5 +1,4 @@
 use anyhow::Result;
-use cray_core::engine::TAG;
 use cray_core::*;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -145,12 +144,10 @@ type = "fakedial"
 #[test]
 fn nested_dispatch_forward_reference_builds() {
     let _g = lock_mu();
-    // "first" is built before "second" exists as an engine; the build-time
-    // check must pass on the reserved tag alone (lazy runtime resolution).
+    // "first" is built before "second" exists as an engine; the build must
+    // pass on the reserved tag alone (lazy runtime resolution).
     let cfg = AppConfig::parse(&nested_ok()).unwrap();
     build_chains(&cfg, &reg()).unwrap();
-    assert!(TAG.contains_key("first"));
-    assert!(TAG.contains_key("second"));
 }
 
 #[tokio::test]
@@ -252,10 +249,11 @@ tags = ["bg"]
     assert!(e.contains("Dispatch only in inbound"), "{e}");
 }
 
-#[test]
-fn dispatch_tag_lookup_is_case_insensitive() {
-    let _g = lock_mu();
-    // bg chain tagged "Bg", main refers as "BG" — must resolve
+#[tokio::test]
+async fn dispatch_tag_lookup_is_case_insensitive() {
+    let _g = lock_mu_async().await;
+    BG_HIT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    // bg chain tagged "bG", main refers as "BG" — must resolve and run.
     let toml = r#"
 [[chains]]
 name = "MAIN"
@@ -280,8 +278,19 @@ type = "bgterm"
 type = "fakedial"
 "#;
     let cfg = AppConfig::parse(toml).unwrap();
-    build_chains(&cfg, &reg()).unwrap();
-    assert!(TAG.contains_key("bg"));
+    let main: Arc<Engine> = build_chains(&cfg, &reg()).unwrap();
+    main.run(Input::None, &Cx::default()).await.unwrap();
+    for _ in 0..200 {
+        if BG_HIT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&"bg-ran".to_owned())
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("bg chain never ran: mixed-case tag lookup failed");
 }
 
 #[tokio::test]

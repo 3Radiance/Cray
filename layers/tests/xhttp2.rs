@@ -5,6 +5,13 @@ use std::io::Write;
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
+fn bcx(side: Side) -> BuildCx {
+    BuildCx {
+        side,
+        chains: Default::default(),
+    }
+}
+
 fn make_h2_profile(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "cray-xhttp2-test-{tag}-{}-{}",
@@ -72,30 +79,14 @@ mode = "StreamUp"
 config = "/tmp/fake""#
         .parse()
         .unwrap();
-    assert!(
-        factory(
-            &no_method,
-            &BuildCx {
-                side: Side::Inbound
-            }
-        )
-        .is_err()
-    );
+    assert!(factory(&no_method, &bcx(Side::Inbound)).is_err());
 
     let no_config: toml::Table = r#"host = "example.com"
 path = "/test"
 method = "POST""#
         .parse()
         .unwrap();
-    assert!(
-        factory(
-            &no_config,
-            &BuildCx {
-                side: Side::Outbound
-            }
-        )
-        .is_err()
-    );
+    assert!(factory(&no_config, &bcx(Side::Outbound)).is_err());
 }
 
 #[tokio::test]
@@ -674,7 +665,7 @@ mode = "{mode}"
 "#
     );
     let params: toml::Table = toml_str.parse().unwrap();
-    factory(&params, &BuildCx { side })
+    factory(&params, &bcx(side))
 }
 
 fn init_tracing() {
@@ -1013,15 +1004,7 @@ config = "{p}""#
     )
     .parse()
     .unwrap();
-    assert!(
-        factory(
-            &no_mode,
-            &BuildCx {
-                side: Side::Inbound
-            }
-        )
-        .is_err()
-    );
+    assert!(factory(&no_mode, &bcx(Side::Inbound)).is_err());
 }
 
 // ============ packet-up retry ============

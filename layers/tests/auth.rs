@@ -4,12 +4,19 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const HDR: usize = 34; // tag(32) + len(2)
 
+fn bcx(side: Side) -> BuildCx {
+    BuildCx {
+        side,
+        chains: Default::default(),
+    }
+}
+
 fn try_auth_key(key: &str, side: Side) -> anyhow::Result<Box<dyn Layer>> {
     let mut reg = Registry::new();
     cray_layers::register(&mut reg);
     let f = reg.get("auth").expect("auth registered");
     let params: toml::Table = format!("key = \"{key}\"").parse().unwrap();
-    f(&params, &BuildCx { side })
+    f(&params, &bcx(side))
 }
 
 fn auth_layer(side: Side) -> Box<dyn Layer> {

@@ -4,6 +4,13 @@ use std::io::Write;
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
+fn bcx(side: Side) -> BuildCx {
+    BuildCx {
+        side,
+        chains: Default::default(),
+    }
+}
+
 fn write_profile(tag: &str, content: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "cray-h2-test-{tag}-{}-{}",
@@ -86,7 +93,7 @@ method = "{method}"
         toml_str.push_str(&format!("config = \"{config}\"\n"));
     }
     let params: toml::Table = toml_str.parse().unwrap();
-    factory(&params, &BuildCx { side })
+    factory(&params, &bcx(side))
 }
 
 async fn read_body(mut body: http2::RecvStream) -> Vec<u8> {

@@ -1,8 +1,8 @@
 use anyhow::Result;
 use cray_core::config::{Chain as ChainConf, ChainConfig};
-use cray_core::engine::TAG;
 use cray_core::*;
-use std::sync::{Arc, Mutex};
+use dashmap::DashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
@@ -22,8 +22,24 @@ fn leg_log() -> Vec<String> {
 }
 
 fn clear_state() {
-    TAG.clear();
     LEG_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+fn bcx(side: Side) -> BuildCx {
+    BuildCx {
+        side,
+        chains: Default::default(),
+    }
+}
+
+fn chains_with(tag: &str, eng: Arc<Engine>) -> Arc<DashMap<String, Slot>> {
+    let m = Arc::new(DashMap::new());
+    let slot = Arc::new(OnceLock::new());
+    slot.set(eng)
+        .map_err(|_| "slot already set")
+        .expect("slot set");
+    m.insert(tag.to_owned(), slot);
+    m
 }
 
 struct OneShot(Option<BoxedStream>);
@@ -253,21 +269,21 @@ async fn wait_for_log(needle: &str) {
 #[test]
 fn inbound_leg_builds_with_head_and_terminal() {
     let _g = lock_mu();
-    let eng = Engine::build_leg(&inbound_conf(&["pass", "legterm"]), &reg());
+    let eng = Engine::build_leg(&inbound_conf(&["pass", "legterm"]), &reg(), bcx);
     assert!(eng.is_ok(), "{:?}", eng.err());
 }
 
 #[test]
 fn outbound_leg_builds_with_transport_and_terminal() {
     let _g = lock_mu();
-    let eng = Engine::build_leg(&outbound_conf(&["fakedial", "outterm"]), &reg());
+    let eng = Engine::build_leg(&outbound_conf(&["fakedial", "outterm"]), &reg(), bcx);
     assert!(eng.is_ok(), "{:?}", eng.err());
 }
 
 #[test]
 fn inbound_leg_without_terminal_is_rejected() {
     let _g = lock_mu();
-    let e = Engine::build_leg(&inbound_conf(&["pass"]), &reg())
+    let e = Engine::build_leg(&inbound_conf(&["pass"]), &reg(), bcx)
         .err()
         .map(|e| format!("{e:#}"))
         .expect("expected a build error");
@@ -277,7 +293,7 @@ fn inbound_leg_without_terminal_is_rejected() {
 #[test]
 fn leg_terminal_must_take_a_stream() {
     let _g = lock_mu();
-    let e = Engine::build_leg(&inbound_conf(&["pass", "badterm"]), &reg())
+    let e = Engine::build_leg(&inbound_conf(&["pass", "badterm"]), &reg(), bcx)
         .err()
         .map(|e| format!("{e:#}"))
         .expect("expected a build error");
@@ -290,7 +306,8 @@ fn leg_terminal_must_take_a_stream() {
 async fn inbound_leg_uses_runtime_dialer() {
     let _g = lock_mu_async().await;
     clear_state();
-    let eng = Arc::new(Engine::build_leg(&inbound_conf(&["pass", "legterm"]), &reg()).unwrap());
+    let eng =
+        Arc::new(Engine::build_leg(&inbound_conf(&["pass", "legterm"]), &reg(), bcx).unwrap());
 
     let (a, mut b) = duplex(128);
     b.write_all(b"hello").await.unwrap();
@@ -307,7 +324,7 @@ async fn outbound_leg_dials_through_own_dialer() {
     let _g = lock_mu_async().await;
     clear_state();
     let eng =
-        Arc::new(Engine::build_leg(&outbound_conf(&["fakedial", "outterm"]), &reg()).unwrap());
+        Arc::new(Engine::build_leg(&outbound_conf(&["fakedial", "outterm"]), &reg(), bcx).unwrap());
 
     let (a, b) = duplex(128);
     eng.run(Input::Stream(Box::pin(b)), &Cx::default())
@@ -327,14 +344,15 @@ async fn outbound_leg_dials_through_own_dialer() {
 async fn router_inbound_spawns_leg_with_parent_dialer() {
     let _g = lock_mu_async().await;
     clear_state();
-    let leg = Arc::new(Engine::build_leg(&inbound_conf(&["pass", "legterm"]), &reg()).unwrap());
-    TAG.insert("leg-in".to_owned(), Some(leg));
+    let leg =
+        Arc::new(Engine::build_leg(&inbound_conf(&["pass", "legterm"]), &reg(), bcx).unwrap());
 
     let params: toml::Table = "tag = \"leg-in\"".parse().unwrap();
     let router = cray_layers::router::build(
         &params,
         &BuildCx {
             side: Side::Inbound,
+            chains: chains_with("leg-in", leg),
         },
     )
     .unwrap();
@@ -364,14 +382,14 @@ async fn router_outbound_returns_leg_stream() {
     let _g = lock_mu_async().await;
     clear_state();
     let leg =
-        Arc::new(Engine::build_leg(&outbound_conf(&["fakedial", "outterm"]), &reg()).unwrap());
-    TAG.insert("leg-out".to_owned(), Some(leg));
+        Arc::new(Engine::build_leg(&outbound_conf(&["fakedial", "outterm"]), &reg(), bcx).unwrap());
 
     let params: toml::Table = "tag = \"leg-out\"".parse().unwrap();
     let router = cray_layers::router::build(
         &params,
         &BuildCx {
             side: Side::Outbound,
+            chains: chains_with("leg-out", leg),
         },
     )
     .unwrap();

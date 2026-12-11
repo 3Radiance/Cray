@@ -1,12 +1,19 @@
 use cray_core::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
+fn bcx(side: Side) -> BuildCx {
+    BuildCx {
+        side,
+        chains: Default::default(),
+    }
+}
+
 fn try_pad(stages: &str, side: Side) -> anyhow::Result<Box<dyn Layer>> {
     let mut reg = Registry::new();
     cray_layers::register(&mut reg);
     let f = reg.get("pad").expect("pad registered");
     let params: toml::Table = format!("stages = [{stages}]").parse().unwrap();
-    f(&params, &BuildCx { side })
+    f(&params, &bcx(side))
 }
 
 fn pad_layer(stages: &str, side: Side) -> Box<dyn Layer> {
@@ -249,13 +256,5 @@ fn old_key_option_is_rejected() {
     let params: toml::Table = "key = \"00\"\nstages = [{ size = \"1400\" }]"
         .parse()
         .unwrap();
-    assert!(
-        f(
-            &params,
-            &BuildCx {
-                side: Side::Outbound
-            }
-        )
-        .is_err()
-    );
+    assert!(f(&params, &bcx(Side::Outbound)).is_err());
 }

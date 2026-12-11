@@ -1,4 +1,4 @@
-use cray_core::{AppConfig, Engine, Registry};
+use cray_core::{AppConfig, BuildCx, Engine, Registry, Side};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -120,13 +120,20 @@ uuid = "11111111-1111-4111-8111-111111111111"
     engine_build(&cfg)
 }
 
+fn bcx(side: Side) -> BuildCx {
+    BuildCx {
+        side,
+        chains: Default::default(),
+    }
+}
+
 fn engine_build(cfg_text: &str) -> Result<(), String> {
     let res = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         let cfg = AppConfig::parse(cfg_text).map_err(|e| format!("{e:#}"))?;
         let mut reg = Registry::new();
         cray_layers::register(&mut reg);
         let main = cfg.main_chain().map_err(|e| format!("{e:#}"))?;
-        Engine::build(main, &reg)
+        Engine::build(main, &reg, bcx)
             .map(|_| ())
             .map_err(|e| format!("{e:#}"))
     }));

@@ -55,11 +55,18 @@ fn tmpdir(tag: &str) -> PathBuf {
     dir
 }
 
+fn bcx(side: Side) -> BuildCx {
+    BuildCx {
+        side,
+        chains: Default::default(),
+    }
+}
+
 fn try_build(params: &toml::Table, side: Side) -> anyhow::Result<Box<dyn Layer>> {
     let mut reg = Registry::new();
     cray_layers::register(&mut reg);
     let f = reg.get("tls").expect("tls registered");
-    f(params, &BuildCx { side })
+    f(params, &bcx(side))
 }
 
 fn build_err(toml_str: &str) -> String {
