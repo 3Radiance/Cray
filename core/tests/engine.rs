@@ -235,9 +235,16 @@ async fn wait_init(tag: &str, want: &str) {
     );
 }
 
+fn bcx(side: Side) -> BuildCx {
+    BuildCx {
+        side,
+        chains: Default::default(),
+    }
+}
+
 fn build_one(toml: &str, reg: &Registry) -> Engine {
     let cfg = AppConfig::parse(toml).unwrap();
-    Engine::build(cfg.main_chain().unwrap(), reg)
+    Engine::build(cfg.main_chain().unwrap(), reg, bcx)
         .map_err(|e| e.to_string())
         .unwrap()
 }
@@ -247,7 +254,7 @@ fn build_one_err(toml: &str, reg: &Registry) -> String {
         Ok(cfg) => match cfg
             .main_chain()
             .map_err(|e| e.to_string())
-            .and_then(|m| Engine::build(m, reg).map_err(|e| e.to_string()))
+            .and_then(|m| Engine::build(m, reg, bcx).map_err(|e| e.to_string()))
         {
             Ok(_) => panic!("expected a build error"),
             Err(e) => format!("{e:#}"),

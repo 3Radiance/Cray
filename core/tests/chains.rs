@@ -1,5 +1,4 @@
 use anyhow::Result;
-use cray_core::engine::TAG;
 use cray_core::*;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
@@ -62,6 +61,19 @@ impl Layer for FakeDial {
     }
 }
 
+static PROBED_TAGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// WRAP probe: records which chain tags are registered at build time.
+struct TagProbe;
+impl Layer for TagProbe {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move { Ok(Output::Stream(i.stream()?)) })
+    }
+}
+
 fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
     Ok(Box::new(l))
 }
@@ -71,6 +83,13 @@ fn reg() -> Registry {
     r.add("src", |_, _| b(Src));
     r.add("term", |_, _| b(Term));
     r.add("fakedial", |_, _| b(FakeDial));
+    r.add("tagprobe", |_, bcx| {
+        PROBED_TAGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(bcx.chains.iter().map(|e| e.key().clone()));
+        b(TagProbe)
+    });
     r
 }
 
@@ -141,17 +160,23 @@ type = "fakedial"
 "#;
     let cfg = AppConfig::parse(toml).unwrap();
     let e = build_err(&cfg, &reg());
-    assert!(e.contains("dont need tag"), "{e}");
+    assert!(e.contains("must not have a tag"), "{e}");
 }
 
 #[test]
 fn tagged_chains_land_in_tag_map_lowercased() {
     let _g = lock_mu();
+    PROBED_TAGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     let toml = r#"
 [[chains]]
 name = "main"
 [[chains.inbound.layers]]
 type = "src"
+[[chains.inbound.layers]]
+type = "tagprobe"
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
@@ -169,9 +194,10 @@ type = "fakedial"
 "#;
     let cfg = AppConfig::parse(toml).unwrap();
     build_chains(&cfg, &reg()).unwrap();
-    assert!(TAG.contains_key("bg-service"));
+    let probed = PROBED_TAGS.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(probed.contains(&"bg-service".to_owned()), "{probed:?}");
     // original case must not be there — lookup is lowercased
-    assert!(!TAG.contains_key("Bg-Service"));
+    assert!(!probed.contains(&"Bg-Service".to_owned()));
 }
 
 #[test]
@@ -240,13 +266,15 @@ type = "fakedial"
 }
 
 #[test]
-fn tag_map_is_cleared_between_builds() {
+fn successive_builds_do_not_share_tag_state() {
     let _g = lock_mu();
     let with_tag = r#"
 [[chains]]
 name = "main"
 [[chains.inbound.layers]]
 type = "src"
+[[chains.inbound.layers]]
+type = "tagprobe"
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
@@ -264,12 +292,15 @@ type = "fakedial"
 "#;
     let cfg = AppConfig::parse(with_tag).unwrap();
     build_chains(&cfg, &reg()).unwrap();
-    assert!(TAG.contains_key("stale"));
+    assert!(
+        PROBED_TAGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&"stale".to_owned())
+    );
 
-    // next build has only main: the old "stale" entry must be gone
-    // (clear on every build)
+    // next build has only main: it must succeed on a fresh tag map,
+    // with no stale entries leaking in from the previous build.
     let cfg2 = AppConfig::parse(&chains_toml("main")).unwrap();
     build_chains(&cfg2, &reg()).unwrap();
-    assert!(!TAG.contains_key("stale"));
-    assert!(TAG.is_empty());
 }

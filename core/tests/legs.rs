@@ -1,6 +1,5 @@
 use anyhow::Result;
 use cray_core::config::{Chain as ChainConf, ChainConfig};
-use cray_core::engine::TAG;
 use cray_core::*;
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -82,6 +81,19 @@ impl Layer for BadTerm {
 }
 
 struct Secret;
+
+static PROBED_TAGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// WRAP probe: records which chain tags are registered at build time.
+struct TagProbe;
+impl Layer for TagProbe {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move { Ok(Output::Stream(i.stream()?)) })
+    }
+}
 
 struct Needy;
 impl Layer for Needy {
@@ -345,6 +357,13 @@ fn reg() -> Registry {
     r.add("takesnothing", |_, _| b(TakesNothing));
     r.add("badterm", |_, _| b(BadTerm));
     r.add("needy", |_, _| b(Needy));
+    r.add("tagprobe", |_, bcx| {
+        PROBED_TAGS
+            .lock()
+            .unwrap()
+            .extend(bcx.chains.iter().map(|e| e.key().clone()));
+        b(TagProbe)
+    });
     r.add("dgramsrc", |_, _| b(DgramSrc));
     r.add("dgramterm", |_, _| b(DgramTerm));
     r.add("dgramdial", |_, _| b(DgramDial));
@@ -395,38 +414,49 @@ fn err(e: Result<Engine>) -> String {
     }
 }
 
+fn bcx(side: Side) -> BuildCx {
+    BuildCx {
+        side,
+        chains: Default::default(),
+    }
+}
+
 // --- inbound halves ------------------------------------------------------
 
 #[test]
 fn inbound_leg_from_source_builds() {
     let _g = lock_mu();
-    Engine::build_leg(&inbound_leg(&["src", "term"]), &reg()).unwrap();
+    Engine::build_leg(&inbound_leg(&["src", "term"]), &reg(), bcx).unwrap();
 }
 
 #[test]
 fn inbound_leg_from_stream_builds() {
     let _g = lock_mu();
     // a leg continuing someone else's stream starts with takes = Stream
-    Engine::build_leg(&inbound_leg(&["wrap", "term"]), &reg()).unwrap();
+    Engine::build_leg(&inbound_leg(&["wrap", "term"]), &reg(), bcx).unwrap();
 }
 
 #[test]
 fn inbound_leg_with_stage_builds() {
     let _g = lock_mu();
-    Engine::build_leg(&inbound_leg(&["src", "term", "term"]), &reg()).unwrap();
+    Engine::build_leg(&inbound_leg(&["src", "term", "term"]), &reg(), bcx).unwrap();
 }
 
 #[test]
 fn inbound_leg_without_terminal_is_rejected() {
     let _g = lock_mu();
-    let e = err(Engine::build_leg(&inbound_leg(&["src"]), &reg()));
+    let e = err(Engine::build_leg(&inbound_leg(&["src"]), &reg(), bcx));
     assert!(e.contains("terminal"), "{e}");
 }
 
 #[test]
 fn inbound_leg_terminal_must_take_a_stream() {
     let _g = lock_mu();
-    let e = err(Engine::build_leg(&inbound_leg(&["src", "badterm"]), &reg()));
+    let e = err(Engine::build_leg(
+        &inbound_leg(&["src", "badterm"]),
+        &reg(),
+        bcx,
+    ));
     assert!(e.contains("must take a stream"), "{e}");
 }
 
@@ -437,6 +467,7 @@ fn inbound_leg_bad_link_is_rejected() {
     let e = err(Engine::build_leg(
         &inbound_leg(&["src", "takesnothing", "term"]),
         &reg(),
+        bcx,
     ));
     assert!(e.contains("takes"), "{e}");
 }
@@ -447,6 +478,7 @@ fn inbound_leg_stage_must_take_a_stream() {
     let e = err(Engine::build_leg(
         &inbound_leg(&["src", "badterm", "term"]),
         &reg(),
+        bcx,
     ));
     assert!(e.contains("takes"), "{e}");
 }
@@ -454,7 +486,11 @@ fn inbound_leg_stage_must_take_a_stream() {
 #[test]
 fn inbound_leg_requires_are_checked() {
     let _g = lock_mu();
-    let e = err(Engine::build_leg(&inbound_leg(&["needy", "term"]), &reg()));
+    let e = err(Engine::build_leg(
+        &inbound_leg(&["needy", "term"]),
+        &reg(),
+        bcx,
+    ));
     assert!(e.contains("requires") && e.contains("Secret"), "{e}");
 }
 
@@ -463,13 +499,13 @@ fn inbound_leg_requires_are_checked() {
 #[test]
 fn outbound_leg_builds() {
     let _g = lock_mu();
-    Engine::build_leg(&outbound_leg(&["fakedial", "term"]), &reg()).unwrap();
+    Engine::build_leg(&outbound_leg(&["fakedial", "term"]), &reg(), bcx).unwrap();
 }
 
 #[test]
 fn outbound_leg_without_terminal_is_rejected() {
     let _g = lock_mu();
-    let e = err(Engine::build_leg(&outbound_leg(&["fakedial"]), &reg()));
+    let e = err(Engine::build_leg(&outbound_leg(&["fakedial"]), &reg(), bcx));
     assert!(e.contains("terminal"), "{e}");
 }
 
@@ -479,6 +515,7 @@ fn outbound_leg_protos_must_be_contiguous() {
     let e = err(Engine::build_leg(
         &outbound_leg(&["term", "fakedial"]),
         &reg(),
+        bcx,
     ));
     assert!(e.contains("contiguous"), "{e}");
 }
@@ -489,6 +526,7 @@ fn outbound_leg_bad_link_is_rejected() {
     let e = err(Engine::build_leg(
         &outbound_leg(&["wrap", "fakedial", "term"]),
         &reg(),
+        bcx,
     ));
     assert!(e.contains("takes"), "{e}");
 }
@@ -512,27 +550,29 @@ fn main_conf() -> ChainConf {
 #[test]
 fn tagged_inbound_half_lands_in_tag_map() {
     let _g = lock_mu();
-    let mut leg = inbound_leg(&["src", "term"]);
+    PROBED_TAGS.lock().unwrap().clear();
+    let mut leg = inbound_leg(&["src", "tagprobe", "term"]);
     leg.name = "worker".to_owned();
     leg.tag = Some("half-in".to_owned());
     let cfg = AppConfig {
         chains: vec![main_conf(), leg],
     };
     build_chains(&cfg, &reg()).unwrap();
-    assert!(TAG.contains_key("half-in"));
+    assert!(PROBED_TAGS.lock().unwrap().contains(&"half-in".to_owned()));
 }
 
 #[test]
 fn tagged_outbound_half_lands_in_tag_map() {
     let _g = lock_mu();
-    let mut leg = outbound_leg(&["fakedial", "term"]);
+    PROBED_TAGS.lock().unwrap().clear();
+    let mut leg = outbound_leg(&["fakedial", "tagprobe", "term"]);
     leg.name = "worker".to_owned();
     leg.tag = Some("half-out".to_owned());
     let cfg = AppConfig {
         chains: vec![main_conf(), leg],
     };
     build_chains(&cfg, &reg()).unwrap();
-    assert!(TAG.contains_key("half-out"));
+    assert!(PROBED_TAGS.lock().unwrap().contains(&"half-out".to_owned()));
 }
 
 // --- datagram halves -----------------------------------------------------
@@ -556,7 +596,7 @@ async fn wait_for_dgram(needle: &str) {
 #[test]
 fn inbound_datagram_leg_builds() {
     let _g = lock_mu();
-    Engine::build_leg(&inbound_leg(&["dgramsrc", "dgramterm"]), &reg()).unwrap();
+    Engine::build_leg(&inbound_leg(&["dgramsrc", "dgramterm"]), &reg(), bcx).unwrap();
 }
 
 #[test]
@@ -566,6 +606,7 @@ fn inbound_datagram_leg_bad_link_is_rejected() {
     let e = err(Engine::build_leg(
         &inbound_leg(&["dgramsrc", "wrap", "dgramterm"]),
         &reg(),
+        bcx,
     ));
     assert!(e.contains("takes"), "{e}");
 }
@@ -573,14 +614,14 @@ fn inbound_datagram_leg_bad_link_is_rejected() {
 #[test]
 fn outbound_datagram_leg_builds() {
     let _g = lock_mu();
-    Engine::build_leg(&outbound_leg(&["dgramdial", "dgrampipeterm"]), &reg()).unwrap();
+    Engine::build_leg(&outbound_leg(&["dgramdial", "dgrampipeterm"]), &reg(), bcx).unwrap();
 }
 
 #[tokio::test]
 async fn inbound_datagram_leg_runs_end_to_end() {
     let eng = {
         let _g = lock_mu();
-        Arc::new(Engine::build_leg(&inbound_leg(&["dgramsrc", "dgramterm"]), &reg()).unwrap())
+        Arc::new(Engine::build_leg(&inbound_leg(&["dgramsrc", "dgramterm"]), &reg(), bcx).unwrap())
     };
     eng.run(Input::None, &Cx::default()).await.unwrap();
     wait_for_dgram("in-dg|hello-dg").await;
@@ -594,6 +635,7 @@ async fn inbound_datagram_leg_with_stage_runs() {
             Engine::build_leg(
                 &inbound_leg(&["dgramsrc", "dgramrelay", "dgramterm"]),
                 &reg(),
+                bcx,
             )
             .unwrap(),
         )
@@ -611,7 +653,9 @@ fn dummy_datagram() -> Input {
 async fn outbound_datagram_leg_dials_through_own_dialer() {
     let eng = {
         let _g = lock_mu();
-        Arc::new(Engine::build_leg(&outbound_leg(&["dgramdial", "dgrampipeterm"]), &reg()).unwrap())
+        Arc::new(
+            Engine::build_leg(&outbound_leg(&["dgramdial", "dgrampipeterm"]), &reg(), bcx).unwrap(),
+        )
     };
     eng.run(dummy_datagram(), &Cx::default()).await.unwrap();
     wait_for_dgram("out-dg|dgram-reply").await;
@@ -626,6 +670,7 @@ async fn outbound_datagram_leg_with_dial_stage_runs() {
             Engine::build_leg(
                 &outbound_leg(&["dgramdial", "dgrampipeterm", "dgramecho"]),
                 &reg(),
+                bcx,
             )
             .unwrap(),
         )
@@ -644,6 +689,7 @@ async fn outbound_datagram_leg_stream_stage_fails_loudly() {
             Engine::build_leg(
                 &outbound_leg(&["dgramdial", "dgrampipeterm", "term"]),
                 &reg(),
+                bcx,
             )
             .unwrap(),
         )
@@ -672,6 +718,7 @@ async fn outbound_leg_dgram_stage_over_stream_dialer() {
             Engine::build_leg(
                 &outbound_leg(&["fakedial", "dgrampipeterm", "dgramecho"]),
                 &reg(),
+                bcx,
             )
             .unwrap(),
         )
@@ -690,6 +737,7 @@ async fn dial_to_on_dgram_stage_fails_loudly() {
             Engine::build_leg(
                 &outbound_leg(&["fakedial", "streampipeterm", "dgramecho"]),
                 &reg(),
+                bcx,
             )
             .unwrap(),
         )
@@ -711,6 +759,7 @@ async fn outbound_leg_dgram_to_stream_bridge_runs() {
             Engine::build_leg(
                 &outbound_leg(&["dgramdial", "dgramtostream", "streampipeterm"]),
                 &reg(),
+                bcx,
             )
             .unwrap(),
         )
