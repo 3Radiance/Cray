@@ -1,5 +1,5 @@
 use anyhow::Result;
-use cray_core::config::{Chain as ChainConf, ChainConfig};
+use cray_core::config::Chain as ChainConf;
 use cray_core::*;
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -375,36 +375,38 @@ fn reg() -> Registry {
     r
 }
 
-fn spec(name: &str) -> LayerSpec {
-    LayerSpec {
-        name: name.to_owned(),
-        timeout: None,
-        params: toml::Table::new(),
+fn layers_toml(kind: &str, layers: &[&str]) -> String {
+    let mut s = String::new();
+    for name in layers {
+        s.push_str(&format!("[[chains.{kind}.layers]]\ntype = \"{name}\"\n"));
     }
+    s
 }
 
 fn inbound_leg(layers: &[&str]) -> ChainConf {
-    ChainConf {
-        name: "leg".to_owned(),
-        inbound: Some(ChainConfig {
-            layers: layers.iter().map(|n| spec(n)).collect(),
-        }),
-        outbound: None,
-        timeouts: Default::default(),
-        tag: None,
-    }
+    let toml = format!(
+        "[[chains]]\nname = \"leg\"\n{}",
+        layers_toml("inbound", layers)
+    );
+    AppConfig::parse(&toml)
+        .unwrap()
+        .chains
+        .into_iter()
+        .next()
+        .unwrap()
 }
 
 fn outbound_leg(layers: &[&str]) -> ChainConf {
-    ChainConf {
-        name: "leg".to_owned(),
-        inbound: None,
-        outbound: Some(ChainConfig {
-            layers: layers.iter().map(|n| spec(n)).collect(),
-        }),
-        timeouts: Default::default(),
-        tag: None,
-    }
+    let toml = format!(
+        "[[chains]]\nname = \"leg\"\n{}",
+        layers_toml("outbound", layers)
+    );
+    AppConfig::parse(&toml)
+        .unwrap()
+        .chains
+        .into_iter()
+        .next()
+        .unwrap()
 }
 
 fn err(e: Result<Engine>) -> String {
@@ -534,17 +536,22 @@ fn outbound_leg_bad_link_is_rejected() {
 // --- halves through build_chains -----------------------------------------
 
 fn main_conf() -> ChainConf {
-    ChainConf {
-        name: "main".to_owned(),
-        inbound: Some(ChainConfig {
-            layers: vec![spec("src"), spec("term")],
-        }),
-        outbound: Some(ChainConfig {
-            layers: vec![spec("fakedial")],
-        }),
-        timeouts: Default::default(),
-        tag: None,
-    }
+    let toml = r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
+"#;
+    AppConfig::parse(toml)
+        .unwrap()
+        .chains
+        .into_iter()
+        .next()
+        .unwrap()
 }
 
 #[test]
