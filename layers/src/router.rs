@@ -75,7 +75,7 @@ impl Layer for Router {
 pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     let cfg: RouterCfg = params.clone().try_into()?;
 
-    if let Some(eng) = bcx.chains.get(&cfg.tag) {
+    if let Some(eng) = bcx.chains.get(&cfg.tag.to_lowercase()) {
         Ok(Box::new(Router {
             side: bcx.side,
             eng: eng.clone(),

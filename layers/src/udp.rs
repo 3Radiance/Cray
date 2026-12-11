@@ -28,16 +28,14 @@ struct UdpIncoming {
 impl IncomingDgram for UdpIncoming {
     fn accept(&mut self) -> BoxFuture<'_, Option<BoxedDatagram>> {
         Box::pin(async move {
-            loop {
-                match self.listener.accept().await {
-                    Ok((peer, s)) => {
-                        log_tag!(info, "UDP", "Accepted UDP connection from {}", peer);
-                        return Some(Box::pin(s) as BoxedDatagram);
-                    }
-                    Err(e) => {
-                        log_tag!(warn, "UDP", "accept failed: {}", e);
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
+            match self.listener.accept().await {
+                Ok((peer, s)) => {
+                    log_tag!(info, "UDP", "Accepted UDP connection from {}", peer);
+                    return Some(Box::pin(s) as BoxedDatagram);
+                }
+                Err(e) => {
+                    log_tag!(warn, "UDP", "accept failed: {}", e);
+                    return None;
                 }
             }
         })

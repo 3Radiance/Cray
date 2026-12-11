@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use cray_core::{BoxFuture, BuildCx, Cx, Input, Layer, Output, Ports, Side, Slot};
 use cray_core::{Engine, log_tag};
 use serde::Deserialize;
@@ -26,8 +26,11 @@ impl Layer for Dispatch {
 
     fn call<'a>(&'a self, input: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
         Box::pin(async move {
-            let engs: Vec<Arc<Engine>> =
-                self.engs.iter().filter_map(|s| s.get().cloned()).collect();
+            let engs: Vec<Arc<Engine>> = self
+                .engs
+                .iter()
+                .map(|s| s.get().cloned().ok_or_else(|| anyhow!("engine not ready")))
+                .collect::<Result<_, _>>()?;
             log_tag!(
                 info,
                 "DISPATCH",
