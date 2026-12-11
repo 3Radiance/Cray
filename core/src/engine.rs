@@ -123,6 +123,8 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
                 if let Some(slot) = chains.get(&key) {
                     slot.set(Arc::new(eng))
                         .map_err(|_| anyhow!("Failed set eng in slot"))?;
+                } else {
+                    bail!("tag '{key}' not found")
                 }
             } else {
                 bail!("Chain: {}, need tag", chain.name)
@@ -143,6 +145,8 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
             if let Some(slot) = chains.get(&key) {
                 slot.set(Arc::new(eng))
                     .map_err(|_| anyhow!("Failed set eng in slot"))?;
+            } else {
+                bail!("tag '{key}' not found")
             }
         } else {
             bail!("Chain: {}, need tag", chain.name)
