@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use cray_core::{BoxFuture, BuildCx, Cx, Input, Layer, Output, Ports, Side, check_eng, get_eng};
+use cray_core::{BoxFuture, BuildCx, Cx, Input, Layer, Output, Ports, Side, Slot};
 use cray_core::{Engine, log_tag};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -15,6 +15,7 @@ struct DispatchCfg {
 }
 
 struct Dispatch {
+    engs: Vec<Slot>,
     tags: Vec<String>,
 }
 
@@ -25,13 +26,14 @@ impl Layer for Dispatch {
 
     fn call<'a>(&'a self, input: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
         Box::pin(async move {
-            let engs: Vec<Arc<Engine>> = self.tags.iter().map(get_eng).collect::<Result<_, _>>()?;
+            let engs: Vec<Arc<Engine>> =
+                self.engs.iter().filter_map(|s| s.get().cloned()).collect();
             log_tag!(
                 info,
                 "DISPATCH",
-                "Dispatching to {} chain(s): {:?}",
+                "Dispatching to {} chain(s): '{}'",
                 engs.len(),
-                self.tags
+                self.tags.join(", ")
             );
             for eng in engs {
                 tokio::spawn(async move {
@@ -50,13 +52,17 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     if bcx.side == Side::Outbound {
         bail!("Dispatch only in inbound");
     }
-    let mut tags: Vec<String> = Vec::new();
-    for tag in cfg.tags {
-        if !check_eng(&tag) {
-            bail!("DISPATCH tag: {}, dont found", tag)
+    let mut engs: Vec<Slot> = Vec::new();
+    for tag in &cfg.tags {
+        if let Some(eng) = bcx.chains.get(&tag.to_lowercase()) {
+            engs.push(eng.clone());
+        } else {
+            bail!("'{}' dont found", tag)
         }
-        tags.push(tag);
     }
 
-    Ok(Box::new(Dispatch { tags }))
+    Ok(Box::new(Dispatch {
+        engs,
+        tags: cfg.tags,
+    }))
 }

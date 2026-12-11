@@ -1,9 +1,7 @@
 use crate::submit_layer;
 use anyhow::{Result, anyhow, bail};
 use cray_core::log_tag;
-use cray_core::{
-    BoxFuture, BuildCx, Cx, Dialer, Input, Layer, Output, Ports, Side, check_eng, get_eng,
-};
+use cray_core::{BoxFuture, BuildCx, Cx, Dialer, Input, Layer, Output, Ports, Side, Slot};
 use serde::Deserialize;
 
 submit_layer!("router", build);
@@ -16,6 +14,7 @@ struct RouterCfg {
 
 struct Router {
     side: Side,
+    eng: Slot,
     tag: String,
 }
 
@@ -28,7 +27,11 @@ impl Layer for Router {
         Box::pin(async move {
             match self.side {
                 Side::Inbound => {
-                    let eng = get_eng(&self.tag)?;
+                    let eng = self
+                        .eng
+                        .get()
+                        .cloned()
+                        .ok_or_else(|| anyhow!("engine '{}' not ready", self.tag))?;
                     let dialer: &Dialer = cx
                         .get::<Dialer>()
                         .ok_or_else(|| anyhow!("no Dialer in Cx"))?;
@@ -47,7 +50,11 @@ impl Layer for Router {
                     Ok(Output::Consumed)
                 }
                 Side::Outbound => {
-                    let eng = get_eng(&self.tag)?;
+                    let eng = self
+                        .eng
+                        .get()
+                        .cloned()
+                        .ok_or_else(|| anyhow!("engine '{}' not ready", self.tag))?;
                     let (a, b) = tokio::io::duplex(32 * 1024);
                     let inp = Input::Stream(Box::pin(b));
                     let cx = cx.clone();
@@ -68,12 +75,13 @@ impl Layer for Router {
 pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     let cfg: RouterCfg = params.clone().try_into()?;
 
-    if !check_eng(&cfg.tag) {
-        bail!("ROUTER tag: {}, dont found", cfg.tag)
+    if let Some(eng) = bcx.chains.get(&cfg.tag) {
+        Ok(Box::new(Router {
+            side: bcx.side,
+            eng: eng.clone(),
+            tag: cfg.tag,
+        }))
+    } else {
+        bail!("tag {} dont found", cfg.tag)
     }
-
-    Ok(Box::new(Router {
-        side: bcx.side,
-        tag: cfg.tag,
-    }))
 }
