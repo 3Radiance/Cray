@@ -69,11 +69,15 @@ fn make_dialer(dial: Vec<Entry>, stages: Vec<Entry>) -> Result<Dialer> {
     Ok(dialer)
 }
 
+fn is_main(chain: &&ChainConf) -> bool {
+    chain.name.eq_ignore_ascii_case("main")
+}
+
 pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
     let main = cfg
         .chains
         .iter()
-        .find(|x| x.name.eq_ignore_ascii_case("main"))
+        .find(|x| is_main(x))
         .ok_or_else(|| anyhow!("no chain named 'main'"))?;
 
     if main.tag.is_some() {
@@ -105,52 +109,25 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
         }
     }
 
-    for chain in &cfg.chains {
-        if chain.name.eq_ignore_ascii_case("main") {
-            continue;
-        }
-        if chain.inbound.is_none() || chain.outbound.is_none() {
-            if let Some(tag) = &chain.tag {
-                let key = tag.to_lowercase();
-                let eng = Engine::build_leg(chain, reg, bcx)?;
-                log_tag!(
-                    info,
-                    "CHAIN",
-                    "registered leg '{}' with tag '{}'",
-                    chain.name,
-                    tag
-                );
-                if let Some(slot) = chains.get(&key) {
-                    slot.set(Arc::new(eng))
-                        .map_err(|_| anyhow!("Failed set eng in slot"))?;
-                } else {
-                    bail!("tag '{key}' not found")
-                }
-            } else {
-                bail!("Chain: {}, need tag", chain.name)
-            }
-            continue;
-        }
-
-        if let Some(tag) = &chain.tag {
-            let key = tag.to_lowercase();
-            let eng = Engine::build(chain, reg, bcx)?;
-            log_tag!(
-                info,
-                "CHAIN",
-                "registered chain '{}' with tag '{}'",
-                chain.name,
-                tag
-            );
-            if let Some(slot) = chains.get(&key) {
-                slot.set(Arc::new(eng))
-                    .map_err(|_| anyhow!("Failed set eng in slot"))?;
-            } else {
-                bail!("tag '{key}' not found")
-            }
+    for chain in cfg.chains.iter().filter(|c| !is_main(c)) {
+        let tag = chain.tag.as_ref().expect("checked above");
+        let eng = if chain.inbound.is_none() || chain.outbound.is_none() {
+            Engine::build_leg(chain, reg, bcx)?
         } else {
-            bail!("Chain: {}, need tag", chain.name)
-        }
+            Engine::build(chain, reg, bcx)?
+        };
+        log_tag!(
+            info,
+            "CHAIN",
+            "registered '{}' with tag '{}'",
+            chain.name,
+            tag
+        );
+        chains
+            .get(&tag.to_lowercase())
+            .ok_or_else(|| anyhow!("Failed get tag '{tag}'"))?
+            .set(Arc::new(eng))
+            .map_err(|_| anyhow!("tag '{tag}' set failed"))?;
     }
 
     let main_built = Engine::build(main, reg, bcx)?;
