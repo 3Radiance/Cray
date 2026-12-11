@@ -32,6 +32,7 @@ pub mod router;
 pub mod tcp;
 pub mod transport;
 pub mod tun;
+pub mod udp;
 pub mod unix;
 pub mod wrappers;
 
