@@ -592,3 +592,24 @@ async fn listener_gc_keeps_active_session() {
     );
     assert!(res.is_err(), "active session must not be re-created");
 }
+
+#[tokio::test]
+async fn listener_gc_keeps_downloading_session() {
+    tokio::time::pause();
+    let (mut listener, server_addr) = bind_listener().await;
+    let mut client = new_client(server_addr).await;
+    client.send(b"get").await.unwrap();
+    let (_, mut session) = accept_one(&mut listener).await;
+    let mut buf = [0u8; 64];
+    server_recv(&mut session, &mut buf).await;
+
+    for _ in 0..6 {
+        session.send(b"data").await.unwrap();
+        client_recv(&client, &mut buf).await;
+        tokio::time::advance(Duration::from_secs(25)).await;
+    }
+
+    client.send(b"still").await.unwrap();
+    let n = server_recv(&mut session, &mut buf).await;
+    assert_eq!(&buf[..n], b"still");
+}
