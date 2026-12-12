@@ -200,6 +200,40 @@ fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
     Ok(Box::new(l))
 }
 
+/// SOURCE dial layer requiring something nobody provides: a full chain with
+/// it on the outbound side must be rejected with the "outbound" label. If the
+/// outbound check in `check_requirements_and_stage_ports` is commented out,
+/// such chains build fine and the tests below go red.
+struct NeedyDial;
+impl Layer for NeedyDial {
+    fn ports(&self) -> Ports {
+        Ports::SOURCE
+    }
+    fn requires(&self) -> Vec<Key> {
+        vec![key::<Secret>()]
+    }
+    fn call<'a>(&'a self, _i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move { bail!("never called") })
+    }
+}
+
+/// WRAP layer feeding the dial chain a value it requires.
+struct SecretProvider;
+impl Layer for SecretProvider {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn provides(&self) -> Vec<Key> {
+        vec![key::<Secret>()]
+    }
+    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            cx.put(Secret);
+            Ok(Output::Stream(i.stream()?))
+        })
+    }
+}
+
 fn reg() -> Registry {
     let mut r = Registry::new();
     r.add("src", |_, _| b(Src));
@@ -213,6 +247,8 @@ fn reg() -> Registry {
     r.add("h2", |_, _| b(Relay("h2.")));
     r.add("noinput", |_, _| b(NoInput));
     r.add("needyproto", |_, _| b(NeedyProto));
+    r.add("needydial", |_, _| b(NeedyDial));
+    r.add("secretprovider", |_, _| b(SecretProvider));
     r
 }
 
@@ -451,4 +487,90 @@ async fn once_dialer_hands_out_its_stream_exactly_once() {
         Err(e) => e,
     };
     assert!(err.to_string().contains("already taken"), "{err:#}");
+}
+
+// --- outbound (dial) requires ----------------------------------------------
+
+#[test]
+fn outbound_requires_missing_key_is_rejected() {
+    // Nothing provides `Secret`, so the dial layer's requirement must fail at
+    // build time with the "outbound" label. While the outbound check is
+    // commented out this builds successfully and the test goes red.
+    let toml = r#"
+[[inbound.layers]]
+type = "src"
+[[inbound.layers]]
+type = "term"
+[[outbound.layers]]
+type = "needydial"
+"#;
+    let e = build_err(toml);
+    assert!(e.contains("outbound"), "{e}");
+    assert!(e.contains("requires") && e.contains("Secret"), "{e}");
+}
+
+#[test]
+fn outbound_requiring_connect_request_builds() {
+    // The engine hands `ConnectRequest` (the dial target) to the dial chain,
+    // so requiring it is legal: `dst` requires and provides it.
+    let toml = r#"
+[[inbound.layers]]
+type = "src"
+[[inbound.layers]]
+type = "term"
+[[outbound.layers]]
+type = "dst"
+"#;
+    build_one(toml, &reg());
+}
+
+#[test]
+fn outbound_sees_inbound_provides() {
+    // A value provided by the inbound head must satisfy the dial chain.
+    let toml = r#"
+[[inbound.layers]]
+type = "src"
+[[inbound.layers]]
+type = "secretprovider"
+[[inbound.layers]]
+type = "term"
+[[outbound.layers]]
+type = "needydial"
+"#;
+    build_one(toml, &reg());
+}
+
+fn leg_conf(kind: &str, layers: &[&str]) -> config::Chain {
+    let mut s = String::from("[[chains]]\nname = \"leg\"\n");
+    for name in layers {
+        s.push_str(&format!("[[chains.{kind}.layers]]\ntype = \"{name}\"\n"));
+    }
+    AppConfig::parse(&s)
+        .unwrap()
+        .chains
+        .into_iter()
+        .next()
+        .unwrap()
+}
+
+fn leg_err(kind: &str, layers: &[&str]) -> String {
+    match Engine::build_leg(&leg_conf(kind, layers), &reg(), bcx) {
+        Ok(_) => panic!("expected a build error"),
+        Err(e) => format!("{e:#}"),
+    }
+}
+
+#[test]
+fn outbound_leg_dial_requires_are_checked() {
+    // No inbound head here, only the injected `ConnectRequest`: a dial layer
+    // requiring `Secret` must be rejected with the "outbound" label.
+    let e = leg_err("outbound", &["needydial", "term"]);
+    assert!(e.contains("outbound"), "{e}");
+    assert!(e.contains("requires") && e.contains("Secret"), "{e}");
+}
+
+#[test]
+fn outbound_leg_dial_requiring_connect_request_builds() {
+    // The dial target is injected for outbound legs too, so `dst` must build.
+    Engine::build_leg(&leg_conf("outbound", &["dst", "term"]), &reg(), bcx).unwrap();
 }
