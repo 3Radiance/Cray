@@ -2,9 +2,11 @@
 
 ## Reporting a Vulnerability
 
-Found something broken or exploitable? Open a GitHub issue:
+**Please do not open a public GitHub issue for security vulnerabilities.**
 
-**[Report an issue](https://github.com/3Radiance/Cray/issues)**
+Instead, please report them via GitHub Private vulnerability reporting:
+
+**[Report a vulnerability privately](https://github.com/3Radiance/Cray/security/advisories/new)**
 
 Please include:
 
