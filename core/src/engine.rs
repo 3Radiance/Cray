@@ -9,7 +9,7 @@ use crate::dgram::DatagramDuplex;
 use crate::dial::Dialer;
 use crate::log_tag;
 use crate::registry::Registry;
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Ok, Result, anyhow, bail, ensure};
 use dashmap::DashMap;
 use std::sync::OnceLock;
 use std::{
@@ -27,6 +27,30 @@ pub struct Engine {
     terminal: Entry,
     dialer: Dialer,
 }
+
+// pub enum Engine {
+//     Full {
+//         head: Arc<Chain>,
+//         head_stages: Vec<Arc<Entry>>,
+//         terminal: Entry,
+//         dialer: Dialer,
+//     },
+//     InLeg {
+//         head: Arc<Chain>,
+//         head_stages: Vec<Arc<Entry>>,
+//         terminal: Entry,
+//     },
+//     OutLeg {
+//         terminal: Entry,
+//         dialer: Dialer,
+//     },
+//     InBranch {
+//         head: Arc<Chain>,
+//     },
+//     OutBranch {
+//         dialer: Dialer,
+//     },
+// }
 
 pub(crate) async fn with_timeout<T>(
     what: &str,
@@ -141,6 +165,124 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
     Ok(Arc::new(main_built))
 }
 
+fn find_terminal_and_check(
+    head_protos: Option<&mut Vec<Entry>>,
+    dial_protos: Option<&mut Vec<Entry>>,
+) -> Result<Entry> {
+    let terminal = match (head_protos, dial_protos) {
+        (Some(h), Some(d)) => {
+            let terminal = match (h.pop(), d.is_empty()) {
+                (Some(t), _) => t,
+                (None, false) => {
+                    let t = d.remove(0);
+                    t
+                }
+                (None, true) => bail!("no terminal (protocol) layer in inbound or outbound"),
+            };
+            terminal
+        }
+
+        (Some(h), None) => {
+            let terminal = if let Some(t) = h.pop() {
+                t
+            } else {
+                bail!("no terminal (protocol) layer in inbound or outbound")
+            };
+            terminal
+        }
+
+        (None, Some(d)) => {
+            if d.is_empty() {
+                bail!("no terminal (protocol) layer in inbound or outbound")
+            }
+            let terminal = d.remove(0);
+            terminal
+        }
+
+        (None, None) => {
+            return Err(anyhow!(
+                "both inbound and outbound are empty, nothing to build"
+            ));
+        }
+    };
+
+    ensure!(
+        matches!(terminal.layer.ports().takes, Port::Stream | Port::Datagram),
+        "terminal layer '{}' must take a stream or datagram",
+        terminal.name
+    );
+
+    Ok(terminal)
+}
+
+fn check_inbound_handoff(head: &[Entry], head_protos: &[Entry], terminal: &Entry) -> Result<()> {
+    let last =
+        last_stream_giver(head).ok_or_else(|| anyhow!("inbound: no layer gives a stream"))?;
+    let next = head_protos.first().unwrap_or(terminal);
+    ensure!(
+        feeds(last.layer.ports().gives, next.layer.ports().takes),
+        "inbound: last layer '{}' gives {:?}, but '{}' takes {:?}",
+        last.name,
+        last.layer.ports().gives,
+        next.name,
+        next.layer.ports().takes
+    );
+    Ok(())
+}
+
+fn check_dial_gives_single(dial: &[Entry]) -> Result<()> {
+    for e in dial {
+        ensure!(
+            matches!(e.layer.ports().gives, Port::Stream | Port::Datagram),
+            "outbound: layer '{}' must give a single stream or datagram (it is used for dialing)",
+            e.name
+        );
+    }
+    Ok(())
+}
+
+fn check_requirements_and_stage_ports(
+    head: Option<&[Entry]>,
+    head_protos: Option<&[Entry]>,
+    dial: Option<&[Entry]>,
+    dial_protos: Option<&[Entry]>,
+    terminal: &Entry,
+) -> Result<()> {
+    let mut provided: HashSet<Key> = HashSet::new();
+    if let Some(head) = head {
+        check_requires(head, &mut provided, "inbound")?;
+        provided.extend(terminal.layer.provides());
+    }
+
+    let mut term_env = provided.clone();
+    term_env.insert(key::<Dialer>());
+    check_requires(std::slice::from_ref(terminal), &mut term_env, "terminal")?;
+
+    let mut stage_env = provided.clone();
+    stage_env.insert(key::<Dialer>());
+    stage_env.insert(key::<ConnectRequest>());
+    let iter = head_protos
+        .into_iter()
+        .flatten()
+        .chain(dial_protos.into_iter().flatten());
+    for s in iter {
+        ensure!(
+            matches!(s.layer.ports().takes, Port::Stream | Port::Datagram),
+            "stage '{}' must take a stream or datagram",
+            s.name
+        );
+        check_requires(std::slice::from_ref(s), &mut stage_env.clone(), "stage")?;
+    }
+
+    if let Some(dial) = dial {
+        let mut dial_provided = provided.clone();
+        dial_provided.insert(key::<ConnectRequest>());
+        check_requires(&dial, &mut dial_provided, "outbound")?;
+    }
+
+    Ok(())
+}
+
 impl Engine {
     pub fn build(cfg: &ChainConf, reg: &Registry, bcx: impl Fn(Side) -> BuildCx) -> Result<Engine> {
         let mut head = build_entries(
@@ -157,73 +299,28 @@ impl Engine {
         )?;
 
         let mut head_protos = split_protocols(&mut head, "inbound")?;
-        let dial_protos = split_protocols(&mut dial, "outbound")?;
+        let mut dial_protos = split_protocols(&mut dial, "outbound")?;
 
-        let (terminal, head_stages, dial_stages) = match (head_protos.pop(), dial_protos.is_empty())
-        {
-            (Some(t), _) => (t, head_protos, dial_protos),
-            (None, false) => {
-                let mut p = dial_protos;
-                let t = p.remove(0);
-                (t, Vec::new(), p)
-            }
-            (None, true) => bail!("no terminal (protocol) layer in inbound or outbound"),
-        };
-        ensure!(
-            matches!(terminal.layer.ports().takes, Port::Stream | Port::Datagram),
-            "terminal layer '{}' must take a stream or datagram",
-            terminal.name
-        );
+        let terminal = find_terminal_and_check(Some(&mut head_protos), Some(&mut dial_protos))?;
 
         check_links(&head, "inbound")?;
         check_links(&dial, "outbound")?;
-        let last = last_stream_giver(&head).expect("checked");
-        let next = head_stages.first().unwrap_or(&terminal);
-        ensure!(
-            feeds(last.layer.ports().gives, next.layer.ports().takes),
-            "inbound: last layer '{}' gives {:?}, but '{}' takes {:?}",
-            last.name,
-            last.layer.ports().gives,
-            next.name,
-            next.layer.ports().takes
-        );
-        for e in &dial {
-            ensure!(
-                matches!(e.layer.ports().gives, Port::Stream | Port::Datagram),
-                "outbound: layer '{}' must give a single stream or datagram (it is used for dialing)",
-                e.name
-            );
-        }
+        check_inbound_handoff(&head, &head_protos, &terminal)?;
+        check_dial_gives_single(&dial)?;
 
-        let mut provided: HashSet<Key> = HashSet::new();
-        check_requires(&head, &mut provided, "inbound")?;
-        provided.extend(terminal.layer.provides());
+        check_requirements_and_stage_ports(
+            Some(&head),
+            Some(&head_protos),
+            Some(&dial),
+            Some(&dial_protos),
+            &terminal,
+        )?;
 
-        let mut term_env = provided.clone();
-        term_env.insert(key::<Dialer>());
-        check_requires(std::slice::from_ref(&terminal), &mut term_env, "terminal")?;
-
-        let mut stage_env = provided.clone();
-        stage_env.insert(key::<Dialer>());
-        stage_env.insert(key::<ConnectRequest>());
-        for s in head_stages.iter().chain(dial_stages.iter()) {
-            ensure!(
-                matches!(s.layer.ports().takes, Port::Stream | Port::Datagram),
-                "stage '{}' must take a stream or datagram",
-                s.name
-            );
-            check_requires(std::slice::from_ref(s), &mut stage_env.clone(), "stage")?;
-        }
-
-        let mut dial_provided = provided.clone();
-        dial_provided.insert(key::<ConnectRequest>());
-        check_requires(&dial, &mut dial_provided, "outbound")?;
-
-        let dialer = make_dialer(dial, dial_stages)?;
+        let dialer = make_dialer(dial, dial_protos)?;
 
         Ok(Engine {
             head: Some(Arc::new(Chain { entries: head })),
-            head_stages: Some(head_stages.into_iter().map(Arc::new).collect()),
+            head_stages: Some(head_protos.into_iter().map(Arc::new).collect()),
             terminal,
             dialer,
         })
@@ -241,49 +338,17 @@ impl Engine {
         if let Some(inb) = &cfg.inbound {
             let mut inb = build_entries(&inb.layers, &bcx(Side::Inbound), reg, cfg)?;
             let mut head_protos = split_protocols(&mut inb, "inbound")?;
-            let terminal = if let Some(t) = head_protos.pop() {
-                t
-            } else {
-                bail!("failed get terminal in the chain")
-            };
-
-            ensure!(
-                matches!(terminal.layer.ports().takes, Port::Stream | Port::Datagram),
-                "terminal layer '{}' must take a stream or datagram",
-                terminal.name
-            );
+            let terminal = find_terminal_and_check(Some(&mut head_protos), None)?;
 
             check_links_leg(&inb, "inbound")?;
-            let last = last_stream_giver(&inb).expect("checked");
-            let next = head_protos.first().unwrap_or(&terminal);
-            ensure!(
-                feeds(last.layer.ports().gives, next.layer.ports().takes),
-                "inbound: last layer '{}' gives {:?}, but '{}' takes {:?}",
-                last.name,
-                last.layer.ports().gives,
-                next.name,
-                next.layer.ports().takes
-            );
-
-            let mut provided: HashSet<Key> = HashSet::new();
-            check_requires(&inb, &mut provided, "inbound")?;
-            provided.extend(terminal.layer.provides());
-
-            let mut term_env = provided.clone();
-            term_env.insert(key::<Dialer>());
-            check_requires(std::slice::from_ref(&terminal), &mut term_env, "terminal")?;
-
-            let mut stage_env = provided.clone();
-            stage_env.insert(key::<Dialer>());
-            stage_env.insert(key::<ConnectRequest>());
-            for s in head_protos.iter() {
-                ensure!(
-                    matches!(s.layer.ports().takes, Port::Stream | Port::Datagram),
-                    "stage '{}' must take a stream or datagram",
-                    s.name
-                );
-                check_requires(std::slice::from_ref(s), &mut stage_env.clone(), "stage")?;
-            }
+            check_inbound_handoff(&inb, &head_protos, &terminal)?;
+            check_requirements_and_stage_ports(
+                Some(&inb),
+                Some(&head_protos),
+                None,
+                None,
+                &terminal,
+            )?;
 
             return Ok(Engine {
                 head: Some(Arc::new(Chain { entries: inb })),
@@ -296,47 +361,18 @@ impl Engine {
         if let Some(out) = &cfg.outbound {
             let mut dial = build_entries(&out.layers, &bcx(Side::Outbound), reg, cfg)?;
             let mut dial_protos = split_protocols(&mut dial, "outbound")?;
-            if dial_protos.is_empty() {
-                bail!("failed get terminal in the chain")
-            }
-            let terminal = dial_protos.remove(0);
-
-            ensure!(
-                matches!(terminal.layer.ports().takes, Port::Stream | Port::Datagram),
-                "terminal layer '{}' must take a stream or datagram",
-                terminal.name
-            );
+            let terminal = find_terminal_and_check(None, Some(&mut dial_protos))?;
 
             check_links_leg(&dial, "outbound")?;
-            for e in &dial {
-                ensure!(
-                    matches!(e.layer.ports().gives, Port::Stream | Port::Datagram),
-                    "outbound: layer '{}' must give a single stream or datagram (it is used for dialing)",
-                    e.name
-                );
-            }
+            check_dial_gives_single(&dial)?;
 
-            let provided: HashSet<Key> = HashSet::new();
-
-            let mut term_env = provided.clone();
-            term_env.insert(key::<Dialer>());
-            check_requires(std::slice::from_ref(&terminal), &mut term_env, "terminal")?;
-
-            let mut stage_env = provided.clone();
-            stage_env.insert(key::<Dialer>());
-            stage_env.insert(key::<ConnectRequest>());
-            for s in dial_protos.iter() {
-                ensure!(
-                    matches!(s.layer.ports().takes, Port::Stream | Port::Datagram),
-                    "stage '{}' must take a stream or datagram",
-                    s.name
-                );
-                check_requires(std::slice::from_ref(s), &mut stage_env.clone(), "stage")?;
-            }
-
-            let mut dial_provided = provided.clone();
-            dial_provided.insert(key::<ConnectRequest>());
-            check_requires(&dial, &mut dial_provided, "outbound")?;
+            check_requirements_and_stage_ports(
+                None,
+                None,
+                Some(&dial),
+                Some(&dial_protos),
+                &terminal,
+            )?;
 
             let dialer = make_dialer(dial, dial_protos)?;
 
