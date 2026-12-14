@@ -29,11 +29,11 @@ pub trait IncomingDgram: Send {
 
 pub type BoxedIncomingDgram = Box<dyn IncomingDgram>;
 
-pub trait AsyncDatagramRead: Send + Sync {
+pub trait AsyncDatagramRead: Send {
     fn poll_recv(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>>;
 }
 
-pub trait AsyncDatagramWrite: Send + Sync {
+pub trait AsyncDatagramWrite: Send {
     fn poll_send(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<()>>;
 }
 

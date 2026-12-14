@@ -252,10 +252,18 @@ impl UdpListener {
         )
     }
     pub async fn bind(addr: impl ToSocketAddrs + Send) -> Result<Self> {
+        Self::bind_with_timeouts(addr, Duration::from_secs(10), Duration::from_secs(120)).await
+    }
+
+    pub async fn bind_with_timeouts(
+        addr: impl ToSocketAddrs + Send,
+        gc_interval: Duration,
+        idle_timeout: Duration,
+    ) -> Result<Self> {
         let socket = UdpSocket::bind(addr).await?;
         let (mut l, tx) = Self::new(socket);
         l.start_accept(tx);
-        l.gc();
+        l.gc_with(gc_interval, idle_timeout);
         Ok(l)
     }
 
@@ -275,11 +283,12 @@ impl UdpListener {
                     let existing = sessions.get(&addr).map(|t| t.tx.clone());
                     if let Some(s) = existing {
                         match s.try_send(&vec[..n]) {
-                            Ok(()) | Err(TrySendError::Full(())) => {
+                            Ok(()) => {
                                 if let Some(mut s) = sessions.get_mut(&addr) {
                                     s.touch();
                                 }
                             }
+                            Err(TrySendError::Full(())) => {}
                             Err(TrySendError::Closed(())) => {
                                 sessions.remove(&addr);
                             }
@@ -311,11 +320,10 @@ impl UdpListener {
         }
     }
 
-    fn gc(&mut self) {
+    fn gc_with(&mut self, interval: Duration, timeout: Duration) {
         let sessions = self.sessions.clone();
-        let timeout = Duration::from_secs(120);
         self.tasks.spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(10));
+            let mut tick = tokio::time::interval(interval);
             loop {
                 tick.tick().await;
                 sessions.retain(|_, s| s.elapsed() < timeout);

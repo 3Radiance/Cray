@@ -43,11 +43,13 @@ pub(crate) fn build_entries(
 }
 
 pub(crate) fn feeds(gives: Port, takes: Port) -> bool {
-    matches!(
-        (gives, takes),
-        (Port::Stream | Port::Streams, Port::Stream)
-            | (Port::Datagram | Port::Datagrams, Port::Datagram)
-    )
+    match (gives, takes) {
+        (Port::Stream, Port::Stream | Port::Datagram) => true,
+        (Port::Datagram, Port::Stream | Port::Datagram) => true,
+        (Port::Streams, Port::Stream) => true,
+        (Port::Datagrams, Port::Datagram) => true,
+        _ => false,
+    }
 }
 pub(crate) fn check_links(entries: &[Entry], label: &str) -> Result<()> {
     let layers: Vec<&Entry> = entries
