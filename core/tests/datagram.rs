@@ -272,9 +272,18 @@ async fn bind_listener_with_gc(
     gc_interval: Duration,
     idle_timeout: Duration,
 ) -> (UdpListener, SocketAddr) {
-    let l = UdpListener::bind_with_timeouts("127.0.0.1:0", gc_interval, idle_timeout)
-        .await
-        .unwrap();
+    bind_listener_with_gc_cap(gc_interval, idle_timeout, 100).await
+}
+
+async fn bind_listener_with_gc_cap(
+    gc_interval: Duration,
+    idle_timeout: Duration,
+    cap: usize,
+) -> (UdpListener, SocketAddr) {
+    let l =
+        UdpListener::bind_with_timeouts_and_capacity("127.0.0.1:0", gc_interval, idle_timeout, cap)
+            .await
+            .unwrap();
     let addr = l.local_addr().unwrap();
     (l, addr)
 }
@@ -626,4 +635,62 @@ async fn listener_gc_keeps_downloading_session() {
     // still the same session: no second accept pending.
     let res = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
     assert!(res.is_err(), "downloading session must not be re-created");
+}
+
+#[tokio::test]
+async fn listener_cap_full_drops_newcomer_keeps_established() {
+    // cap=1: the second peer's packet is dropped, no accept is emitted,
+    // and the established session keeps working.
+    let (mut listener, server_addr) =
+        bind_listener_with_gc_cap(Duration::from_millis(25), Duration::from_millis(300), 1).await;
+    let mut a = new_client(server_addr).await;
+    let mut b = new_client(server_addr).await;
+
+    a.send(b"a1").await.unwrap();
+    let (peer_a, mut sess_a) = accept_one(&mut listener).await;
+    assert_eq!(peer_a, a.local_addr().unwrap());
+    let mut buf = [0u8; 64];
+    let n = server_recv(&mut sess_a, &mut buf).await;
+    assert_eq!(&buf[..n], b"a1");
+
+    // table full: B's packet must not produce an accept...
+    b.send(b"b1").await.unwrap();
+    let res = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+    assert!(res.is_err(), "full table must not emit accept for newcomer");
+
+    // ...and the established session is untouched.
+    a.send(b"a2").await.unwrap();
+    let n = server_recv(&mut sess_a, &mut buf).await;
+    assert_eq!(&buf[..n], b"a2");
+}
+
+#[tokio::test]
+async fn listener_cap_frees_after_gc_turnover() {
+    // cap=1: once the idle session is reaped, a waiting peer gets in.
+    let (mut listener, server_addr) =
+        bind_listener_with_gc_cap(Duration::from_millis(25), Duration::from_millis(300), 1).await;
+    let mut a = new_client(server_addr).await;
+    let mut b = new_client(server_addr).await;
+
+    a.send(b"a1").await.unwrap();
+    let (_, mut sess_a) = accept_one(&mut listener).await;
+    let mut buf = [0u8; 64];
+    server_recv(&mut sess_a, &mut buf).await;
+
+    // B knocked while full: dropped, no accept.
+    b.send(b"b1").await.unwrap();
+    let res = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+    assert!(res.is_err(), "full table must not emit accept for newcomer");
+
+    // outlive the idle timeout: A's session is reaped...
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let e = sess_a.recv(&mut buf).await.unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
+
+    // ...and B's retry starts a fresh session.
+    b.send(b"b2").await.unwrap();
+    let (peer_b, mut sess_b) = accept_one(&mut listener).await;
+    assert_eq!(peer_b, b.local_addr().unwrap());
+    let n = server_recv(&mut sess_b, &mut buf).await;
+    assert_eq!(&buf[..n], b"b2");
 }

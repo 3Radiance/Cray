@@ -1,8 +1,8 @@
 use crate::api::{AsyncDatagramRead, AsyncDatagramWrite};
+use crate::bounded::BoundedDashMap;
 use crate::log_tag;
 use anyhow::Result;
 use bytes::Bytes;
-use dashmap::DashMap;
 use std::fmt::Display;
 use std::io;
 use std::net::SocketAddr;
@@ -211,7 +211,7 @@ impl AsyncDatagramWrite for UdpSocket {
 
 pub struct UdpListener {
     socket: Arc<UdpSocket>,
-    sessions: Arc<DashMap<SocketAddr, Session>>,
+    sessions: Arc<BoundedDashMap<SocketAddr, Session>>,
     accept_rx: mpsc::Receiver<(SocketAddr, DatagramDuplex)>,
     tasks: JoinSet<()>,
 }
@@ -239,12 +239,15 @@ impl Session {
 }
 
 impl UdpListener {
-    fn new(sock: UdpSocket) -> (Self, mpsc::Sender<(SocketAddr, DatagramDuplex)>) {
+    fn new_with_capacity(
+        sock: UdpSocket,
+        cap: usize,
+    ) -> (Self, mpsc::Sender<(SocketAddr, DatagramDuplex)>) {
         let (tx, rx) = mpsc::channel(64);
         (
             Self {
                 socket: Arc::new(sock),
-                sessions: Arc::new(DashMap::new()),
+                sessions: Arc::new(BoundedDashMap::new(cap)),
                 accept_rx: rx,
                 tasks: JoinSet::new(),
             },
@@ -252,16 +255,23 @@ impl UdpListener {
         )
     }
     pub async fn bind(addr: impl ToSocketAddrs + Send) -> Result<Self> {
-        Self::bind_with_timeouts(addr, Duration::from_secs(10), Duration::from_secs(120)).await
+        Self::bind_with_timeouts_and_capacity(
+            addr,
+            Duration::from_secs(10),
+            Duration::from_secs(120),
+            100,
+        )
+        .await
     }
 
-    pub async fn bind_with_timeouts(
+    pub async fn bind_with_timeouts_and_capacity(
         addr: impl ToSocketAddrs + Send,
         gc_interval: Duration,
         idle_timeout: Duration,
+        cap: usize,
     ) -> Result<Self> {
         let socket = UdpSocket::bind(addr).await?;
-        let (mut l, tx) = Self::new(socket);
+        let (mut l, tx) = Self::new_with_capacity(socket, cap);
         l.start_accept(tx);
         l.gc_with(gc_interval, idle_timeout);
         Ok(l)
@@ -302,10 +312,14 @@ impl UdpListener {
                     if session.tx.try_send(&vec[..n]).is_err() {
                         continue;
                     }
-                    if tx.try_send((addr, b)).is_err() {
+
+                    if sessions.insert(addr, session).is_err() {
                         continue;
                     }
-                    sessions.insert(addr, session);
+                    if tx.try_send((addr, b)).is_err() {
+                        sessions.remove(&addr);
+                        continue;
+                    }
                     start_send(sock.clone(), ses_rx, addr, sessions.clone(), &mut senders);
                 }
             }
@@ -336,7 +350,7 @@ fn start_send(
     sock: Arc<UdpSocket>,
     mut a: DatagramRx,
     target: SocketAddr,
-    sessions: Arc<DashMap<SocketAddr, Session>>,
+    sessions: Arc<BoundedDashMap<SocketAddr, Session>>,
     tasks: &mut JoinSet<()>,
 ) {
     tasks.spawn(async move {
