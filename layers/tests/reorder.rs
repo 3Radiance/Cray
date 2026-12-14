@@ -297,4 +297,50 @@ mod tests {
             assert_eq!(out, expected, "arrival order {order:?}");
         }
     }
+
+    #[test]
+    fn full_returns_error() {
+        let mut r = Reorder::new_with_capacity(3);
+        // next stays 0, pending fills up with out-of-order chunks
+        assert_eq!(push(&mut r, 1, b(1)), Ok(vec![]));
+        assert_eq!(push(&mut r, 2, b(2)), Ok(vec![]));
+        assert_eq!(push(&mut r, 3, b(3)), Ok(vec![]));
+        // over cap: new chunk rejected, nothing evicted
+        assert_eq!(
+            r.push(4, b(4)),
+            Err(ReorderError::Full),
+            "pending over cap must fail, not evict"
+        );
+    }
+
+    #[test]
+    fn full_does_not_evict_oldest() {
+        let mut r = Reorder::new_with_capacity(2);
+        push(&mut r, 1, b(1)).unwrap();
+        push(&mut r, 2, b(2)).unwrap();
+        assert_eq!(r.push(3, b(3)), Err(ReorderError::Full));
+
+        // 1 and 2 survived the failed push: drain releases everything
+        assert_eq!(push(&mut r, 0, b(0)), Ok(vec![b(0), b(1), b(2)]));
+    }
+
+    #[test]
+    fn duplicate_when_full_still_ok() {
+        let mut r = Reorder::new_with_capacity(1);
+        push(&mut r, 1, b(1)).unwrap();
+
+        // dup of a buffered chunk: early contains_key return, no insert attempted
+        assert_eq!(push(&mut r, 1, b(9)), Ok(vec![]));
+        // and the original value is intact
+        assert_eq!(push(&mut r, 0, b(0)), Ok(vec![b(0), b(1)]));
+    }
+
+    #[test]
+    fn in_order_push_never_fills() {
+        // in-order chunks drain immediately, pending stays empty
+        let mut r = Reorder::new_with_capacity(2);
+        assert_eq!(push(&mut r, 0, b(0)), Ok(vec![b(0)]));
+        assert_eq!(push(&mut r, 1, b(1)), Ok(vec![b(1)]));
+        assert_eq!(push(&mut r, 2, b(2)), Ok(vec![b(2)]));
+    }
 }

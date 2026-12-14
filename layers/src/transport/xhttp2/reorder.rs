@@ -1,28 +1,30 @@
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
-
 use bytes::Bytes;
+use cray_core::BoundedMap;
 
-use crate::transport::xhttp2::reorder::ReorderError::InvalidSeq;
 pub struct Reorder {
     next: u64,
     fin: Option<u64>,
-    pending: HashMap<u64, Bytes>,
+    pending: BoundedMap<u64, Bytes>,
     pub buf: Vec<Bytes>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReorderError {
     InvalidSeq,
+    Full,
 }
 
 impl Reorder {
     pub fn new() -> Self {
+        Self::new_with_capacity(100)
+    }
+
+    pub fn new_with_capacity(cap: usize) -> Self {
         Self {
             next: 0,
             fin: None,
-            pending: HashMap::new(),
-            buf: Vec::with_capacity(100),
+            pending: BoundedMap::new(cap),
+            buf: Vec::with_capacity(cap),
         }
     }
 
@@ -38,7 +40,7 @@ impl Reorder {
 
         if buf.is_empty() {
             match self.fin {
-                Some(f) if f != seq => return Err(InvalidSeq),
+                Some(f) if f != seq => return Err(ReorderError::InvalidSeq),
                 _ => self.fin = Some(seq),
             }
         }
@@ -46,7 +48,7 @@ impl Reorder {
         if let Some(f) = self.fin
             && seq > f
         {
-            return Err(InvalidSeq);
+            return Err(ReorderError::InvalidSeq);
         }
 
         match seq {
@@ -59,16 +61,11 @@ impl Reorder {
                 }
                 Ok(())
             }
-            seq if seq > self.next => {
-                match self.pending.entry(seq) {
-                    Entry::Occupied(_) => {
-                        return Ok(());
-                    }
-                    Entry::Vacant(slot) => slot.insert(buf),
-                };
-                Ok(())
-            }
-            _ => Err(InvalidSeq),
+            seq if seq > self.next => match self.pending.insert(seq, buf) {
+                Ok(_) => Ok(()),
+                Err(_) => Err(ReorderError::Full),
+            },
+            _ => Err(ReorderError::InvalidSeq),
         }
     }
 }
