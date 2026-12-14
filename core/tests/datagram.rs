@@ -268,6 +268,17 @@ async fn bind_listener() -> (UdpListener, SocketAddr) {
     (l, addr)
 }
 
+async fn bind_listener_with_gc(
+    gc_interval: Duration,
+    idle_timeout: Duration,
+) -> (UdpListener, SocketAddr) {
+    let l = UdpListener::bind_with_timeouts("127.0.0.1:0", gc_interval, idle_timeout)
+        .await
+        .unwrap();
+    let addr = l.local_addr().unwrap();
+    (l, addr)
+}
+
 async fn new_client(server: SocketAddr) -> UdpSocket {
     let c = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     c.connect(server).await.unwrap();
@@ -534,11 +545,9 @@ async fn listener_drop_tears_down_sessions() {
 
 #[tokio::test]
 async fn listener_gc_drops_idle_session() {
-    // frozen clock: Session uses tokio Instant, so advance() drives the
-    // 10s GC interval / 120s idle timeout without real waiting.
-    tokio::time::pause();
-
-    let (mut listener, server_addr) = bind_listener().await;
+    // Short real GC timeouts: no pause() (paused clock + real UDP flakes).
+    let (mut listener, server_addr) =
+        bind_listener_with_gc(Duration::from_millis(25), Duration::from_millis(300)).await;
     let mut client = new_client(server_addr).await;
 
     client.send(b"one").await.unwrap();
@@ -549,7 +558,7 @@ async fn listener_gc_drops_idle_session() {
     assert_eq!(&buf[..n], b"one");
 
     // outlive the idle timeout: the GC must reap the session.
-    tokio::time::advance(Duration::from_secs(130)).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
 
     // the reaped session reports a closed channel...
     let e = old.recv(&mut buf).await.unwrap_err();
@@ -565,9 +574,10 @@ async fn listener_gc_drops_idle_session() {
 
 #[tokio::test]
 async fn listener_gc_keeps_active_session() {
-    tokio::time::pause();
-
-    let (mut listener, server_addr) = bind_listener().await;
+    // Client->server keepalives touch the session on every packet, so it
+    // must survive many real GC ticks (25ms) without being re-created.
+    let (mut listener, server_addr) =
+        bind_listener_with_gc(Duration::from_millis(25), Duration::from_millis(300)).await;
     let mut client = new_client(server_addr).await;
 
     client.send(b"one").await.unwrap();
@@ -578,38 +588,42 @@ async fn listener_gc_keeps_active_session() {
     assert_eq!(&buf[..n], b"one");
 
     // keepalive well inside the idle timeout, across many GC ticks.
-    for i in 0..4u32 {
+    for i in 0..8u32 {
         client.send(&i.to_be_bytes()).await.unwrap();
-        tokio::time::advance(Duration::from_secs(25)).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
         let n = server_recv(&mut session, &mut buf).await;
         assert_eq!(&buf[..n], &i.to_be_bytes());
     }
 
     // still the same session: no second accept pending.
-    let (res, _) = tokio::join!(
-        tokio::time::timeout(Duration::from_millis(200), listener.accept()),
-        tokio::time::advance(Duration::from_millis(200)),
-    );
+    let res = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
     assert!(res.is_err(), "active session must not be re-created");
 }
 
 #[tokio::test]
 async fn listener_gc_keeps_downloading_session() {
-    tokio::time::pause();
-    let (mut listener, server_addr) = bind_listener().await;
+    // Server->client traffic touches the session in the forwarder, so a
+    // downloading session must survive; a later client->server packet must
+    // land in the SAME session, not a fresh accept.
+    let (mut listener, server_addr) =
+        bind_listener_with_gc(Duration::from_millis(25), Duration::from_millis(300)).await;
     let mut client = new_client(server_addr).await;
     client.send(b"get").await.unwrap();
     let (_, mut session) = accept_one(&mut listener).await;
     let mut buf = [0u8; 64];
     server_recv(&mut session, &mut buf).await;
 
-    for _ in 0..6 {
+    for _ in 0..8 {
         session.send(b"data").await.unwrap();
         client_recv(&client, &mut buf).await;
-        tokio::time::advance(Duration::from_secs(25)).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
     }
 
     client.send(b"still").await.unwrap();
     let n = server_recv(&mut session, &mut buf).await;
     assert_eq!(&buf[..n], b"still");
+
+    // still the same session: no second accept pending.
+    let res = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+    assert!(res.is_err(), "downloading session must not be re-created");
 }
