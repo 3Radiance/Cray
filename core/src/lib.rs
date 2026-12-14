@@ -1,4 +1,5 @@
 pub mod api;
+pub mod bounded;
 pub mod chain;
 pub mod config;
 pub mod cx;
@@ -9,6 +10,7 @@ pub mod log;
 pub mod registry;
 
 pub use api::*;
+pub use bounded::*;
 pub use chain::{Chain, Entry};
 pub use config::{AppConfig, LayerSpec, TimeoutRef};
 pub use cx::{Cx, Key, key};
