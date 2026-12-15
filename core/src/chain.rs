@@ -51,6 +51,15 @@ pub(crate) fn feeds(gives: Port, takes: Port) -> bool {
         _ => false,
     }
 }
+
+pub(crate) fn feeds_branch(gives: Port, takes: Port) -> bool {
+    matches!(
+        (gives, takes),
+        (Port::Stream, Port::Stream | Port::Datagram)
+            | (Port::Datagram, Port::Stream | Port::Datagram)
+    )
+}
+
 pub(crate) fn check_links(entries: &[Entry], label: &str) -> Result<()> {
     let layers: Vec<&Entry> = entries
         .iter()
@@ -106,6 +115,36 @@ pub(crate) fn check_links_leg(entries: &[Entry], label: &str) -> Result<()> {
     }
     Ok(())
 }
+
+pub(crate) fn check_links_branch(entries: &[Entry], label: &str) -> Result<()> {
+    let layers: Vec<&Entry> = entries
+        .iter()
+        .filter(|e| e.layer.ports() != Ports::INIT)
+        .collect();
+    let first = layers
+        .first()
+        .ok_or_else(|| anyhow!("{label}: no layers"))?;
+    ensure!(
+        first.layer.ports().takes == Port::Nothing
+            || first.layer.ports().takes == Port::Stream
+            || first.layer.ports().takes == Port::Datagram,
+        "{label}: first layer '{}' must be a source (tcp, unix...)",
+        first.name
+    );
+    for w in layers.windows(2) {
+        let (a, b) = (w[0].layer.ports(), w[1].layer.ports());
+        ensure!(
+            feeds_branch(a.gives, b.takes),
+            "{label}: layer '{}' gives {:?}, but '{}' takes {:?}",
+            w[0].name,
+            a.gives,
+            w[1].name,
+            b.takes
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn last_stream_giver(entries: &[Entry]) -> Option<&Entry> {
     entries
         .iter()
