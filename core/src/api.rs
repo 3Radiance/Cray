@@ -99,6 +99,7 @@ pub enum Port {
     Datagram,
     Datagrams,
     Done,
+    Any,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +170,39 @@ impl Ports {
     pub const STREAM_DGRAMS: Ports = Ports {
         takes: Port::Stream,
         gives: Port::Datagrams,
+    };
+
+    // Any world: same roles, _ANY suffix.
+    pub const SOURCE_ANY: Ports = Ports {
+        takes: Port::Nothing,
+        gives: Port::Any,
+    };
+    pub const WRAP_ANY: Ports = Ports {
+        takes: Port::Any,
+        gives: Port::Any,
+    };
+
+    pub const TERMINAL_ANY: Ports = Ports {
+        takes: Port::Any,
+        gives: Port::Done,
+    };
+
+    // Any bridges between worlds: FROM_TO
+    pub const ANY_STREAM: Ports = Ports {
+        takes: Port::Any,
+        gives: Port::Stream,
+    };
+    pub const ANY_DGRAM: Ports = Ports {
+        takes: Port::Any,
+        gives: Port::Datagram,
+    };
+    pub const STREAM_ANY: Ports = Ports {
+        takes: Port::Stream,
+        gives: Port::Any,
+    };
+    pub const DGRAM_ANY: Ports = Ports {
+        takes: Port::Datagram,
+        gives: Port::Any,
     };
 }
 
