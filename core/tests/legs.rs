@@ -445,13 +445,6 @@ fn inbound_leg_with_stage_builds() {
 }
 
 #[test]
-fn inbound_leg_without_terminal_is_rejected() {
-    let _g = lock_mu();
-    let e = err(Engine::build_leg(&inbound_leg(&["src"]), &reg(), bcx));
-    assert!(e.contains("terminal"), "{e}");
-}
-
-#[test]
 fn inbound_leg_terminal_must_take_a_stream() {
     let _g = lock_mu();
     let e = err(Engine::build_leg(
@@ -505,13 +498,6 @@ fn outbound_leg_builds() {
 }
 
 #[test]
-fn outbound_leg_without_terminal_is_rejected() {
-    let _g = lock_mu();
-    let e = err(Engine::build_leg(&outbound_leg(&["fakedial"]), &reg(), bcx));
-    assert!(e.contains("terminal"), "{e}");
-}
-
-#[test]
 fn outbound_leg_protos_must_be_contiguous() {
     let _g = lock_mu();
     let e = err(Engine::build_leg(
@@ -545,6 +531,8 @@ type = "src"
 type = "term"
 [[chains.outbound.layers]]
 type = "fakedial"
+[[chains.outbound.layers]]
+type = "term"
 "#;
     AppConfig::parse(toml)
         .unwrap()

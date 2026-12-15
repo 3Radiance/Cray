@@ -281,13 +281,12 @@ fn outbound_leg_builds_with_transport_and_terminal() {
 }
 
 #[test]
-fn inbound_leg_without_terminal_is_rejected() {
+fn branch_single_wrap_builds() {
     let _g = lock_mu();
-    let e = Engine::build_leg(&inbound_conf(&["pass"]), &reg(), bcx)
-        .err()
-        .map(|e| format!("{e:#}"))
-        .expect("expected a build error");
-    assert!(e.contains("terminal"), "{e}");
+    // no protos: routed to branch. A lone passthrough takes a Stream
+    // and returns a Stream, which is a valid branch pipeline.
+    let eng = Engine::build_leg(&inbound_conf(&["pass"]), &reg(), bcx).unwrap();
+    assert!(matches!(eng, Engine::Branch { .. }));
 }
 
 #[test]

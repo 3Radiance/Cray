@@ -412,7 +412,7 @@ type = "dst"
 #[test]
 fn missing_terminal_is_rejected() {
     let e = build_err(&GOOD.replace("type = \"term\"", "type = \"wrap\""));
-    assert!(e.contains("no terminal"), "{e}");
+    assert!(e.contains("protocol layers"), "{e}");
 }
 
 #[test]

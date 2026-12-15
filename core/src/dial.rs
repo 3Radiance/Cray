@@ -20,7 +20,6 @@ pub enum Dialer {
         stage: Arc<Entry>,
     },
     DgramOnce(Arc<Mutex<Option<BoxedDatagram>>>),
-    None,
 }
 impl Dialer {
     pub async fn dial_to(&self, cx: &Cx, target: ConnectRequest) -> Result<BoxedStream> {
@@ -30,7 +29,7 @@ impl Dialer {
                 cx.put(target);
                 let mut input = Input::None;
                 for e in &chain.entries {
-                    log_tag!(debug, "CHAIN", "calling layer: {}", e.name);
+                    log_tag!(debug, "DIALER", "calling layer: {}", e.name);
                     match with_timeout(&e.name, e.timeout, e.layer.call(input, &mut cx)).await? {
                         Output::Stream(s) => input = Input::Stream(s),
                         Output::Datagram(s) => input = Input::Datagram(s),
@@ -47,9 +46,9 @@ impl Dialer {
                 c.put((**below).clone());
                 let st = stage.clone();
                 tokio::spawn(async move {
-                    log_tag!(debug, "CHAIN", "calling stage: {}", st.name);
+                    log_tag!(debug, "DIALER", "calling stage: {}", st.name);
                     if let Err(e) = st.layer.call(Input::Stream(Box::pin(b)), &mut c).await {
-                        log_tag!(error, "CHAIN", "stage '{}': {:#}", st.name, e);
+                        log_tag!(error, "DIALER", "stage '{}': {:#}", st.name, e);
                     }
                 });
                 Ok(Box::pin(a))
@@ -60,9 +59,6 @@ impl Dialer {
                 .take()
                 .ok_or_else(|| anyhow!("Once dialer: stream already taken")),
 
-            Dialer::None => {
-                bail!("Dialer None")
-            }
             _ => bail!("dial_to called on datagram dialer, use dial_to_datagram"),
         }
     }
@@ -74,7 +70,7 @@ impl Dialer {
                 cx.put(target);
                 let mut input = Input::None;
                 for e in &chain.entries {
-                    log_tag!(debug, "CHAIN", "calling layer: {}", e.name);
+                    log_tag!(debug, "DIALER", "calling layer: {}", e.name);
                     match with_timeout(&e.name, e.timeout, e.layer.call(input, &mut cx)).await? {
                         Output::Stream(s) => input = Input::Stream(s),
                         Output::Datagram(s) => input = Input::Datagram(s),
@@ -91,9 +87,9 @@ impl Dialer {
                 c.put((**below).clone());
                 let st = stage.clone();
                 tokio::spawn(async move {
-                    log_tag!(debug, "CHAIN", "calling stage: {}", st.name);
+                    log_tag!(debug, "DIALER", "calling stage: {}", st.name);
                     if let Err(e) = st.layer.call(Input::Datagram(Box::pin(b)), &mut c).await {
-                        log_tag!(error, "CHAIN", "stage '{}': {:#}", st.name, e);
+                        log_tag!(error, "DIALER", "stage '{}': {:#}", st.name, e);
                     }
                 });
                 Ok(Box::pin(a))
@@ -103,9 +99,6 @@ impl Dialer {
                 .unwrap()
                 .take()
                 .ok_or_else(|| anyhow!("Once dialer: datagram already taken")),
-            Dialer::None => {
-                bail!("Dialer None")
-            }
             _ => bail!("dial_to_datagram called on stream dialer, use dial_to"),
         }
     }

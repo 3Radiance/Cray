@@ -1,0 +1,254 @@
+//! Tests for `Engine::build_branch` (socket in, socket out, no protos).
+//!
+//! Branch contract: the chain takes Nothing, a Stream or a Datagram,
+//! links singular ports only, and must return a single Stream/Datagram.
+
+use anyhow::Result;
+use cray_core::config::Chain as ChainConf;
+use cray_core::*;
+use std::future::poll_fn;
+use std::pin::Pin;
+use std::sync::Mutex;
+use tokio::io::duplex;
+
+static TEST_MU: Mutex<()> = Mutex::new(());
+
+fn lock_mu() -> std::sync::MutexGuard<'static, ()> {
+    TEST_MU.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct Src;
+impl Layer for Src {
+    fn ports(&self) -> Ports {
+        Ports::LISTENER
+    }
+    fn call<'a>(&'a self, _i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move { Ok(Output::Consumed) })
+    }
+}
+
+struct Wrap;
+impl Layer for Wrap {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move { Ok(Output::Stream(i.stream()?)) })
+    }
+}
+
+struct FakeDial;
+impl Layer for FakeDial {
+    fn ports(&self) -> Ports {
+        Ports::SOURCE
+    }
+    fn call<'a>(&'a self, _i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move { Ok(Output::Consumed) })
+    }
+}
+
+struct Term;
+impl Layer for Term {
+    fn ports(&self) -> Ports {
+        Ports::TERMINAL
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let _ = i.stream()?;
+            Ok(Output::Done)
+        })
+    }
+}
+
+struct DgramDial;
+impl Layer for DgramDial {
+    fn ports(&self) -> Ports {
+        Ports::SOURCE_DGRAM
+    }
+    fn call<'a>(&'a self, _i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let (a, mut b) = DatagramDuplex::new(8);
+            tokio::spawn(async move {
+                let _ = poll_fn(|cx| Pin::new(&mut b).poll_send(cx, b"dgram-reply")).await;
+            });
+            Ok(Output::Datagram(Box::pin(a)))
+        })
+    }
+}
+
+struct Secret;
+
+struct Needy;
+impl Layer for Needy {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn requires(&self) -> Vec<Key> {
+        vec![key::<Secret>()]
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move { Ok(Output::Stream(i.stream()?)) })
+    }
+}
+
+fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
+    Ok(Box::new(l))
+}
+
+fn reg() -> Registry {
+    let mut r = Registry::new();
+    r.add("src", |_, _| b(Src));
+    r.add("wrap", |_, _| b(Wrap));
+    r.add("fakedial", |_, _| b(FakeDial));
+    r.add("term", |_, _| b(Term));
+    r.add("dgramdial", |_, _| b(DgramDial));
+    r.add("needy", |_, _| b(Needy));
+    r
+}
+
+fn layers_toml(kind: &str, layers: &[&str]) -> String {
+    let mut s = String::new();
+    for name in layers {
+        s.push_str(&format!("[[chains.{kind}.layers]]\ntype = \"{name}\"\n"));
+    }
+    s
+}
+
+fn inbound_branch(layers: &[&str]) -> ChainConf {
+    let toml = format!(
+        "[[chains]]\nname = \"branch\"\n{}",
+        layers_toml("inbound", layers)
+    );
+    AppConfig::parse(&toml)
+        .unwrap()
+        .chains
+        .into_iter()
+        .next()
+        .unwrap()
+}
+
+fn outbound_branch(layers: &[&str]) -> ChainConf {
+    let toml = format!(
+        "[[chains]]\nname = \"branch\"\n{}",
+        layers_toml("outbound", layers)
+    );
+    AppConfig::parse(&toml)
+        .unwrap()
+        .chains
+        .into_iter()
+        .next()
+        .unwrap()
+}
+
+fn err(e: Result<Engine>) -> String {
+    match e {
+        Ok(_) => panic!("expected a build error"),
+        Err(e) => format!("{e:#}"),
+    }
+}
+
+fn bcx(side: Side) -> BuildCx {
+    BuildCx {
+        side,
+        chains: Default::default(),
+    }
+}
+
+fn dummy_stream() -> Input {
+    let (a, _b) = duplex(64);
+    Input::Stream(Box::pin(a))
+}
+
+#[test]
+fn branch_inbound_pipe_builds() {
+    let _g = lock_mu();
+    let eng = Engine::build_branch(&inbound_branch(&["wrap"]), &reg(), bcx).unwrap();
+    assert!(matches!(eng, Engine::Branch { .. }));
+}
+
+#[test]
+fn branch_outbound_pipe_builds() {
+    let _g = lock_mu();
+    let eng = Engine::build_branch(&outbound_branch(&["fakedial", "wrap"]), &reg(), bcx).unwrap();
+    assert!(matches!(eng, Engine::Branch { .. }));
+}
+
+#[test]
+fn branch_outbound_datagram_pipe_builds() {
+    let _g = lock_mu();
+    let eng = Engine::build_branch(&outbound_branch(&["dgramdial"]), &reg(), bcx).unwrap();
+    assert!(matches!(eng, Engine::Branch { .. }));
+}
+
+#[test]
+fn branch_routed_from_build_entry() {
+    let _g = lock_mu();
+    // one-sided chain without protos routes to Branch through build
+    let eng = Engine::build(&inbound_branch(&["wrap"]), &reg(), bcx).unwrap();
+    assert!(matches!(eng, Engine::Branch { .. }));
+}
+
+#[test]
+fn branch_lone_listener_is_rejected() {
+    let _g = lock_mu();
+    // a bare listener gives Streams, not a socket
+    let e = err(Engine::build_branch(&inbound_branch(&["src"]), &reg(), bcx));
+    assert!(e.contains("must give a single stream"), "{e}");
+}
+
+#[test]
+fn branch_outbound_source_builds() {
+    let _g = lock_mu();
+    let eng = Engine::build_branch(&outbound_branch(&["fakedial"]), &reg(), bcx).unwrap();
+    assert!(matches!(eng, Engine::Branch { .. }));
+}
+
+#[test]
+fn branch_bad_link_is_rejected() {
+    let _g = lock_mu();
+    // listener gives Streams (plural), wrap takes a single Stream
+    let e = err(Engine::build_branch(
+        &inbound_branch(&["src", "wrap"]),
+        &reg(),
+        bcx,
+    ));
+    assert!(e.contains("gives"), "{e}");
+}
+
+#[test]
+fn branch_with_protos_is_rejected() {
+    let _g = lock_mu();
+    // Done-giving layers belong to legs, not branches
+    let e = err(Engine::build_branch(
+        &inbound_branch(&["wrap", "term"]),
+        &reg(),
+        bcx,
+    ));
+    assert!(e.contains("must not define protocol layers"), "{e}");
+}
+
+#[test]
+fn branch_requires_are_checked() {
+    let _g = lock_mu();
+    // needy takes a Stream (fine as first layer) but requires Secret,
+    // which no branch layer provides and the runtime seed lacks
+    let e = err(Engine::build_branch(
+        &inbound_branch(&["needy"]),
+        &reg(),
+        bcx,
+    ));
+    assert!(e.contains("requires") && e.contains("Secret"), "{e}");
+}
+
+#[tokio::test]
+async fn branch_apply_runs_stream_pipeline() {
+    let eng = {
+        let _g = lock_mu();
+        Engine::build_branch(&inbound_branch(&["wrap"]), &reg(), bcx).unwrap()
+    };
+    let out = eng.apply(&Cx::default(), dummy_stream()).await.unwrap();
+    assert!(
+        matches!(out, Input::Stream(_)),
+        "wrap must pass the stream through"
+    );
+}
