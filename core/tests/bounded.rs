@@ -212,3 +212,70 @@ async fn dash_concurrent_distinct_keys_stays_within_cap() {
 
     assert_eq!(m.len(), cap);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn dash_mt_distinct_keys_no_loss() {
+    // Strict property that holds under any race:
+    // the evict path is pop+insert (net zero), nothing can decrement len,
+    // so the total is always >= cap. The upper bound cannot be pinned
+    // strictly: the len-check -> insert window overshoots by up to the
+    // number of racing threads, that's the documented approximate cap.
+    const WORKERS: usize = 8;
+    const CAP: usize = 64;
+    let m = std::sync::Arc::new(BoundedDashMap::new(CAP));
+    let mut tasks = Vec::new();
+    for t in 0..WORKERS as u32 {
+        let m = m.clone();
+        tasks.push(tokio::spawn(async move {
+            for j in 0..100u32 {
+                m.insert_evict(format!("t{t}-{j}"), j).unwrap();
+            }
+        }));
+    }
+    for t in tasks {
+        t.await.unwrap();
+    }
+
+    let len = m.len();
+    assert!(len >= CAP, "len {len} < cap {CAP}: entries lost");
+}
+
+// Check-then-act race catcher for insert_evict.
+// Currently FAILS, and that's expected: the window between the len-check
+// and map.insert is not locked, so barrier-aligned threads all fly into
+// it at once and punch through the cap. Once the window is closed
+// (semaphore/atomic slots), the test goes green on its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn dash_mt_race_check_then_act_overshoots_cap() {
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+
+    const WORKERS: usize = 8;
+    const CAP: usize = 8;
+    const ITERS: usize = 100;
+
+    for iter in 0..ITERS {
+        let m = Arc::new(BoundedDashMap::new(CAP));
+        let barrier = Arc::new(Barrier::new(WORKERS));
+        let mut tasks = Vec::new();
+        for t in 0..WORKERS as u32 {
+            let (m, barrier) = (m.clone(), barrier.clone());
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                // 20 distinct keys: plenty of race windows, overshoot near-guaranteed
+                for j in 0..20u32 {
+                    m.insert_evict(format!("i{iter}-t{t}-{j}"), j).unwrap();
+                }
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+
+        let len = m.len();
+        assert_eq!(
+            len, CAP,
+            "iter {iter}: check-then-act race punched through the cap: len {len} != {CAP}"
+        );
+    }
+}
