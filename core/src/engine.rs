@@ -28,7 +28,7 @@ pub struct Engine {
     dialer: Dialer,
 }
 
-// pub enum Engine {
+// pub enum EngineTest {
 //     Full {
 //         head: Arc<Chain>,
 //         head_stages: Vec<Arc<Entry>>,
@@ -50,6 +50,12 @@ pub struct Engine {
 //     OutBranch {
 //         dialer: Dialer,
 //     },
+// }
+
+// impl EngineTest {
+//     pub fn build(cfg: &ChainConf, reg: &Registry, bcx: impl Fn(Side) -> BuildCx) -> Result<EngineTest> {
+
+//     }
 // }
 
 pub(crate) async fn with_timeout<T>(
@@ -174,8 +180,12 @@ fn find_terminal_and_check(
             let terminal = match (h.pop(), d.is_empty()) {
                 (Some(t), _) => t,
                 (None, false) => {
-                    let t = d.remove(0);
-                    t
+                    let terminal = if let Some(t) = d.pop() {
+                        t
+                    } else {
+                        bail!("no terminal (protocol) layer in outbound")
+                    };
+                    terminal
                 }
                 (None, true) => bail!("no terminal (protocol) layer in inbound or outbound"),
             };
@@ -186,16 +196,17 @@ fn find_terminal_and_check(
             let terminal = if let Some(t) = h.pop() {
                 t
             } else {
-                bail!("no terminal (protocol) layer in inbound or outbound")
+                bail!("no terminal (protocol) layer in inbound")
             };
             terminal
         }
 
         (None, Some(d)) => {
-            if d.is_empty() {
-                bail!("no terminal (protocol) layer in inbound or outbound")
-            }
-            let terminal = d.remove(0);
+            let terminal = if let Some(t) = d.pop() {
+                t
+            } else {
+                bail!("no terminal (protocol) layer in outbound")
+            };
             terminal
         }
 
@@ -384,7 +395,10 @@ impl Engine {
             });
         }
 
-        Err(anyhow!("Chain: {}, dont have layers", cfg.name))
+        Err(anyhow!(
+            "chain '{}' has no inbound or outbound layers",
+            cfg.name
+        ))
     }
 }
 

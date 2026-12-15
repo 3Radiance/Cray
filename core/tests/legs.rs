@@ -672,10 +672,10 @@ async fn outbound_datagram_leg_dials_through_own_dialer() {
 async fn outbound_datagram_leg_with_dial_stage_runs() {
     let eng = {
         let _g = lock_mu();
-        // terminal is the FIRST proto, stages are the rest
+        // terminal is the LAST proto, stages are the rest
         Arc::new(
             Engine::build_leg(
-                &outbound_leg(&["dgramdial", "dgrampipeterm", "dgramecho"]),
+                &outbound_leg(&["dgramdial", "dgramecho", "dgrampipeterm"]),
                 &reg(),
                 bcx,
             )
@@ -694,7 +694,7 @@ async fn outbound_datagram_leg_stream_stage_fails_loudly() {
         // terminal dials with dial_to_datagram.
         Arc::new(
             Engine::build_leg(
-                &outbound_leg(&["dgramdial", "dgrampipeterm", "term"]),
+                &outbound_leg(&["dgramdial", "term", "dgrampipeterm"]),
                 &reg(),
                 bcx,
             )
@@ -720,10 +720,10 @@ fn dummy_stream() -> Input {
 async fn outbound_leg_dgram_stage_over_stream_dialer() {
     let eng = {
         let _g = lock_mu();
-        // terminal is the FIRST proto, stages are the rest
+        // terminal is the LAST proto, stages are the rest
         Arc::new(
             Engine::build_leg(
-                &outbound_leg(&["fakedial", "dgrampipeterm", "dgramecho"]),
+                &outbound_leg(&["fakedial", "dgramecho", "dgrampipeterm"]),
                 &reg(),
                 bcx,
             )
@@ -742,7 +742,7 @@ async fn dial_to_on_dgram_stage_fails_loudly() {
         let _g = lock_mu();
         Arc::new(
             Engine::build_leg(
-                &outbound_leg(&["fakedial", "streampipeterm", "dgramecho"]),
+                &outbound_leg(&["fakedial", "dgramecho", "streampipeterm"]),
                 &reg(),
                 bcx,
             )

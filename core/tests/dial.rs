@@ -320,16 +320,16 @@ type = "p1"
 }
 
 #[tokio::test]
-async fn first_outbound_proto_is_terminal_the_rest_are_dial_stages() {
+async fn last_outbound_proto_is_terminal_the_rest_are_dial_stages() {
     let toml = r#"
 [[inbound.layers]]
 type = "src"
 [[outbound.layers]]
 type = "dst"
 [[outbound.layers]]
-type = "term"
-[[outbound.layers]]
 type = "p4"
+[[outbound.layers]]
+type = "term"
 "#;
     run(toml).await;
     wait_for("term|hello|example.com[p4]").await;
