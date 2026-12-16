@@ -8,7 +8,7 @@ use cray_core::{
     BoxFuture, BoxedIncomingStream, BoxedStream, BuildCx, Cx, IncomingStream as CoreIncoming,
     Input, Layer, Output, Ports, Side, log_tag,
 };
-use http::{HeaderMap, Request, Response};
+use http::{HeaderMap, Method, Request, Response};
 use http2::client::{ResponseFuture, SendRequest};
 use http2::{RecvStream, SendStream};
 use serde::Deserialize;
@@ -190,6 +190,8 @@ async fn unary_handshake(wire: BoxedStream, h2: &H2) -> Result<BoxedStream> {
 struct UnaryIo {
     sr: SendRequest<Bytes>,
     open: VecDeque<ResponseFuture>,
+    body: Option<RecvStream>,
+    acc: Vec<u8>,
     method: http::Method,
     authority: String,
     path: String,
@@ -207,6 +209,8 @@ impl UnaryIo {
         Self {
             sr,
             open: VecDeque::new(),
+            body: None,
+            acc: Vec::new(),
             method,
             authority,
             path,
@@ -236,51 +240,82 @@ impl Unary {
     }
 }
 
+enum Step {
+    Retry,
+    Future(ResponseFuture),
+}
+
 impl ChunkRx for Unary {
+    // One response = one chunk: frames of a single response are glued into
+    // `acc` and only handed out whole when the body ends.
     fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Option<Bytes>>> {
-        let mut fut = {
-            let mut guard = self.io.lock().unwrap_or_else(|e| e.into_inner());
-            match guard.open.pop_front() {
-                Some(f) => f,
-                None => return Poll::Pending,
-            }
-        };
-        let resp = match Pin::new(&mut fut).poll(cx) {
-            Poll::Pending => {
-                self.io
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .open
-                    .push_front(fut);
-                return Poll::Pending;
-            }
-            Poll::Ready(Err(e)) => return Poll::Ready(Err(io_err(e))),
-            Poll::Ready(Ok(r)) => r,
-        };
+        loop {
+            let step = {
+                let mut guard = self.io.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.body.as_mut() {
+                    Some(body) => match body.poll_data(cx) {
+                        Poll::Ready(Some(Ok(c))) => {
+                            let _ = body.flow_control().release_capacity(c.len());
+                            guard.acc.extend_from_slice(&c);
+                            Step::Retry
+                        }
+                        Poll::Ready(Some(Err(e))) => return Poll::Ready(Err(io_err(e))),
+                        Poll::Ready(None) => {
+                            guard.body = None;
+                            if guard.acc.is_empty() {
+                                return Poll::Ready(Err(io_err("unary: empty body")));
+                            }
+                            return Poll::Ready(Ok(Some(Bytes::from(std::mem::take(
+                                &mut guard.acc,
+                            )))));
+                        }
+                        Poll::Pending => return Poll::Pending,
+                    },
+                    None => match guard.open.pop_front() {
+                        Some(f) => Step::Future(f),
+                        None => return Poll::Pending,
+                    },
+                }
+            };
+            let mut fut = match step {
+                Step::Retry => continue,
+                Step::Future(f) => f,
+            };
+            let resp = match Pin::new(&mut fut).poll(cx) {
+                Poll::Pending => {
+                    self.io
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .open
+                        .push_front(fut);
+                    return Poll::Pending;
+                }
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(io_err(e))),
+                Poll::Ready(Ok(r)) => r,
+            };
 
-        if !resp.status().is_success() {
-            return Poll::Ready(Err(io_err(format!("unary status {}", resp.status()))));
-        }
-
-        let mut body = resp.into_body();
-        match body.poll_data(cx) {
-            Poll::Ready(Some(Ok(c))) => {
-                let _ = body.flow_control().release_capacity(c.len());
-                Poll::Ready(Ok(Some(c)))
+            if !resp.status().is_success() {
+                return Poll::Ready(Err(io_err(format!("unary status {}", resp.status()))));
             }
-            Poll::Ready(Some(Err(e))) => Poll::Ready(Err(io_err(e))),
-            Poll::Ready(None) => Poll::Ready(Err(io_err("unary: empty body"))),
-            Poll::Pending => Poll::Ready(Err(io_err("unary: body not ready with headers"))),
+
+            {
+                let mut guard = self.io.lock().unwrap_or_else(|e| e.into_inner());
+                guard.body = Some(resp.into_body());
+                guard.acc.clear();
+            }
+            // loop: drain the stored body into acc until it ends
         }
     }
 }
 
 impl ChunkTx for Unary {
     fn poll_send(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        if buf.is_empty() {
-            return Poll::Ready(Ok(0));
-        }
         let mut io = self.io.lock().unwrap_or_else(|e| e.into_inner());
+        if io.method != Method::GET {
+            if buf.is_empty() {
+                return Poll::Ready(Ok(0));
+            }
+        }
         let _ = ready!(io.sr.poll_ready(cx)).map_err(io_err)?;
         let req = build_request(
             &io.method,
@@ -289,13 +324,22 @@ impl ChunkTx for Unary {
             io.headers.clone(),
         )
         .map_err(io_err)?;
-        let (resp, mut stream) = io
-            .sr
-            .send_request(req.body(()).map_err(io_err)?, false)
-            .map_err(io_err)?;
-        stream
-            .send_data(Bytes::copy_from_slice(buf), true)
-            .map_err(io_err)?;
+        let resp = if io.method != Method::GET {
+            let (resp, mut stream) = io
+                .sr
+                .send_request(req.body(()).map_err(io_err)?, false)
+                .map_err(io_err)?;
+            stream
+                .send_data(Bytes::copy_from_slice(buf), true)
+                .map_err(io_err)?;
+            resp
+        } else {
+            let (resp, _) = io
+                .sr
+                .send_request(req.body(()).map_err(io_err)?, true)
+                .map_err(io_err)?;
+            resp
+        };
         log_tag!(
             trace,
             "H2",

@@ -518,3 +518,96 @@ async fn test_http2_unary_non200_is_read_error() {
         "non-200 unary response must surface as a read error"
     );
 }
+
+#[tokio::test]
+async fn test_http2_unary_multiframe_response_glued_into_one_read() {
+    let (fp, hdr) = dns_headers("unary-multiframe");
+    let (fp_str, hdr_str) = (fp.to_str().unwrap(), hdr.to_str().unwrap());
+    let (client_wire, server_wire) = duplex(1 << 20);
+    tokio::spawn(async move {
+        let mut conn = http2::server::handshake(server_wire)
+            .await
+            .expect("server handshake");
+        while let Some(res) = conn.accept().await {
+            let Ok((req, mut respond)) = res else { break };
+            let mut body = req.into_body();
+            while let Some(chunk) = body.data().await {
+                let chunk = chunk.expect("body data");
+                body.flow_control()
+                    .release_capacity(chunk.len())
+                    .expect("release");
+            }
+            let r = http::Response::builder().status(200).body(()).unwrap();
+            let mut send = respond.send_response(r, false).expect("send head");
+            send.send_data(Bytes::from_static(b"hello-"), false)
+                .expect("send frame 1");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let _ = send.send_data(Bytes::from_static(b"world"), true);
+        }
+    });
+
+    let mut stream = unary_client_stream(fp_str, hdr_str, client_wire).await;
+    stream.write_all(b"query").await.expect("write query");
+    // One read() must return the whole glued response, not just frame 1.
+    let mut buf = vec![0u8; 11];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(3), stream.read(&mut buf))
+        .await
+        .expect("read timed out")
+        .expect("read answer");
+    assert_eq!(n, 11, "one read must return the glued response");
+    assert_eq!(&buf, b"hello-world");
+}
+
+#[tokio::test]
+async fn test_http2_unary_get_sends_no_body() {
+    let (fp, hdr) = dns_headers("unary-get");
+    let (fp_str, hdr_str) = (fp.to_str().unwrap(), hdr.to_str().unwrap());
+    let (client_wire, server_wire) = duplex(1 << 20);
+    tokio::spawn(async move {
+        let mut conn = http2::server::handshake(server_wire)
+            .await
+            .expect("server handshake");
+        while let Some(res) = conn.accept().await {
+            let Ok((req, mut respond)) = res else { break };
+            assert_eq!(req.method(), http::Method::GET);
+            let mut body = req.into_body();
+            assert!(
+                body.data().await.is_none(),
+                "unary GET must end the stream with no body"
+            );
+            let r = http::Response::builder().status(200).body(()).unwrap();
+            let mut send = respond.send_response(r, false).expect("send head");
+            let _ = send.send_data(Bytes::from_static(b"ok"), true);
+        }
+    });
+
+    let client_layer = build_http2(
+        "127.0.0.1",
+        "/dns",
+        "GET",
+        "unary",
+        Some(fp_str),
+        Some(hdr_str),
+        Side::Outbound,
+    )
+    .expect("client build");
+    let mut cx = Cx::default();
+    let mut stream = match client_layer
+        .call(Input::Stream(Box::pin(client_wire)), &mut cx)
+        .await
+        .expect("client handshake")
+    {
+        Output::Stream(s) => s,
+        _ => panic!("expected Output::Stream"),
+    };
+    stream.write_all(b"ignored").await.expect("write");
+    let mut buf = [0u8; 2];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        stream.read_exact(&mut buf),
+    )
+    .await
+    .expect("read timed out")
+    .expect("read answer");
+    assert_eq!(&buf, b"ok");
+}
