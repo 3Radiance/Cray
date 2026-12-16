@@ -18,17 +18,6 @@ pseudo_headers_order = [
     ":authority",
     ":scheme",
 ]
-headers_order = [
-    "accept",
-    "accept-language",
-    "user-agent",
-    "accept-encoding",
-]
-[http_headers]
-accept = "*/*"
-accept-language = "en-US,en;q=0.9"
-user-agent = "NRC Audio/2.0.6 (nl.nrc.audio; build:36; Android 14; Sdk:34; Manufacturer:OnePlus; Model: CPH2609) OkHttp/5.0.0-alpha2"
-accept-encoding = "gzip"
 [settings]
 enable_push = true
 initial_window_size = 16777216

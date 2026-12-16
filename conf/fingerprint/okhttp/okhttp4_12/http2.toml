@@ -18,17 +18,6 @@ pseudo_headers_order = [
     ":authority",
     ":scheme",
 ]
-headers_order = [
-    "accept",
-    "accept-language",
-    "user-agent",
-    "accept-encoding",
-]
-[http_headers]
-accept = "*/*"
-accept-language = "en-US,en;q=0.9"
-user-agent = "okhttp/4.12.0"
-accept-encoding = "gzip"
 [settings]
 enable_push = true
 initial_window_size = 16777216

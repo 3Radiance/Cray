@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Convert wreq-util emulation profiles into cray TOML fingerprints.
 
-Writes conf/fingerprint/<browser>/<wreq-profile>/{tls.toml,http2.toml}.
+Writes conf/fingerprint/<browser>/<wreq-profile>/{tls.toml,http2.toml,headers.toml}:
+http2.toml is the connection fingerprint only (SETTINGS, priorities,
+pseudo-header order), headers.toml carries headers_order/[http_headers].
 """
 import re, os
 from pathlib import Path
@@ -414,6 +416,49 @@ NOTES = []
 def n(m):
     NOTES.append(m)
 
+# Keys of the connection fingerprint (http2.toml) vs the headers file.
+FP_KEYS = {"settings_order", "settings", "connection_window_update",
+           "initial_stream_id", "priority_frames", "headers_priority",
+           "pseudo_headers_order"}
+HDR_KEYS = {"headers_order", "http_headers"}
+
+def render_h2_value(key, v, h):
+    """Append one fingerprint (non-settings) pair to h. Returns True if handled."""
+    if key == "headers_priority":
+        dep, w, ex = v
+        h.append("headers_priority = { exclusive = %s, depends_on = %d, weight = %d }"
+                 % ("true" if ex else "false", dep, w))
+    elif isinstance(v, list):
+        if key == "priority_frames":
+            h.append("priority_frames = [" + ", ".join(
+                "{ stream_id = %d, depends_on = %d, weight = %d, exclusive = %s }"
+                % (s, dep, w, "true" if ex else "false")
+                for (s, dep, w, ex) in v) + "]")
+        else:
+            h.append("%s = %s" % (key, toml_list(v)))
+    elif isinstance(v, int):
+        h.append("%s = %s" % (key, v))
+    elif isinstance(v, str):
+        h.append("# NOTE: %s" % v)
+    else:
+        return False
+    return True
+
+def render_headers_value(key, v, h):
+    """Append one headers-file pair to h. Returns True if handled."""
+    if key == "headers_order":
+        h.append("%s = %s" % (key, toml_list(v)))
+    elif key == "http_headers" or (isinstance(v, list) and v and isinstance(v[0], tuple) and len(v[0]) == 2):
+        # http_headers: table of name = value
+        h.append("[http_headers]")
+        for k2, v2 in v:
+            if v2 is None:
+                continue
+            h.append("%s = %s" % (k2, toml_str(v2)))
+    else:
+        return False
+    return True
+
 def write_profile(browser, name, tls_pairs, h2_pairs, oses, h2_notes):
     d = os.path.join(OUT, browser, name)
     os.makedirs(d, exist_ok=True)
@@ -441,37 +486,25 @@ def write_profile(browser, name, tls_pairs, h2_pairs, oses, h2_notes):
                 t.append("# NOTE: %s" % v)
     open(os.path.join(d, "tls.toml"), "w").write("\n".join(t) + "\n")
 
-    h = hdr()
+    fp_pairs = [(k, v) for k, v in h2_pairs if k in FP_KEYS]
+    hdr_pairs = [(k, v) for k, v in h2_pairs if k in HDR_KEYS]
+    unknown = [k for k, v in h2_pairs if k not in FP_KEYS and k not in HDR_KEYS]
+    if unknown:
+        raise ValueError("profile %s/%s: keys belong to neither http2.toml nor headers.toml: %s"
+                         % (browser, name, ", ".join(unknown)))
+
+    # --- http2.toml: connection fingerprint only.
     # TOML: everything after a `[settings]` header belongs to that table,
     # so render [settings] last.
+    h = hdr()
     delayed = None
-    for key, v in h2_pairs:
+    for key, v in fp_pairs:
         if key == "settings":
             delayed = v
             continue
-        if key == "headers_priority":
-            dep, w, ex = v
-            h.append("headers_priority = { exclusive = %s, depends_on = %d, weight = %d }"
-                     % ("true" if ex else "false", dep, w))
-        elif isinstance(v, list):
-            if key == "priority_frames":
-                h.append("priority_frames = [" + ", ".join(
-                    "{ stream_id = %d, depends_on = %d, weight = %d, exclusive = %s }"
-                    % (s, dep, w, "true" if ex else "false")
-                    for (s, dep, w, ex) in v) + "]")
-            elif key == "http_headers" or (v and isinstance(v[0], tuple) and len(v[0]) == 2):
-                # http_headers: table of name = value
-                h.append("[http_headers]")
-                for k2, v2 in v:
-                    if v2 is None:
-                        continue
-                    h.append("%s = %s" % (k2, toml_str(v2)))
-            else:
-                h.append("%s = %s" % (key, toml_list(v)))
-        elif isinstance(v, int):
-            h.append("%s = %s" % (key, v))
-        elif isinstance(v, str):
-            h.append("# NOTE: %s" % v)
+        if not render_h2_value(key, v, h):
+            raise ValueError("profile %s/%s: cannot render fingerprint key %r"
+                             % (browser, name, key))
     if delayed is not None:
         h.append("[settings]")
         for k2, v2 in delayed:
@@ -482,6 +515,14 @@ def write_profile(browser, name, tls_pairs, h2_pairs, oses, h2_notes):
     for x in h2_notes:
         h.append("# NOTE: %s" % x)
     open(os.path.join(d, "http2.toml"), "w").write("\n".join(h) + "\n")
+
+    # --- headers.toml: headers_order + [http_headers].
+    hh = hdr()
+    for key, v in hdr_pairs:
+        if not render_headers_value(key, v, hh):
+            raise ValueError("profile %s/%s: cannot render headers key %r"
+                             % (browser, name, key))
+    open(os.path.join(d, "headers.toml"), "w").write("\n".join(hh) + "\n")
 
 # ---------------------------------------------------------------- chrome / edge / opera
 

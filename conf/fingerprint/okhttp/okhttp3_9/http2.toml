@@ -18,17 +18,6 @@ pseudo_headers_order = [
     ":authority",
     ":scheme",
 ]
-headers_order = [
-    "accept",
-    "accept-language",
-    "user-agent",
-    "accept-encoding",
-]
-[http_headers]
-accept = "*/*"
-accept-language = "en-US,en;q=0.9"
-user-agent = "MaiMemo/4.4.50_639 okhttp/3.9 Android/5.0 Channel/WanDouJia Device/alps+M8+Emulator (armeabi-v7a) Screen/4.44 Resolution/480x800 DId/aa6cde19def3806806d5374c4e5fd617 RAM/0.94 ROM/4.91 Theme/Day"
-accept-encoding = "gzip"
 [settings]
 enable_push = true
 initial_window_size = 16777216

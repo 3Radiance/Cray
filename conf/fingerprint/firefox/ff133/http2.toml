@@ -23,31 +23,6 @@ pseudo_headers_order = [
     ":scheme",
 ]
 headers_priority = { exclusive = false, depends_on = 0, weight = 41 }
-headers_order = [
-    "user-agent",
-    "accept",
-    "accept-language",
-    "accept-encoding",
-    "upgrade-insecure-requests",
-    "sec-fetch-dest",
-    "sec-fetch-mode",
-    "sec-fetch-site",
-    "sec-fetch-user",
-    "priority",
-    "te",
-]
-[http_headers]
-user-agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0"
-accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-accept-language = "en-US,en;q=0.5"
-accept-encoding = "gzip, deflate, br, zstd"
-upgrade-insecure-requests = "1"
-sec-fetch-dest = "document"
-sec-fetch-mode = "navigate"
-sec-fetch-site = "none"
-sec-fetch-user = "?1"
-priority = "u=0, i"
-te = "trailers"
 [settings]
 header_table_size = 65536
 enable_push = false
