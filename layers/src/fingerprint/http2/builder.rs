@@ -39,7 +39,11 @@ pub fn http2_builder(path: &str) -> Result<http2::client::Builder> {
     }
 
     if let Some(cwu) = config.connection_window_update {
-        builder.initial_connection_window_size(cwu);
+        // The profile field is the WINDOW_UPDATE increment itself, while
+        // `initial_connection_window_size` is the absolute connection window
+        // (default 65535): the crate emits `value - 65535` on the wire.
+        // Adding the default back makes the wire increment match the profile.
+        builder.initial_connection_window_size(cwu.saturating_add(65535));
     }
 
     let initial_id = if let Some(explicit) = config.initial_stream_id {
@@ -61,34 +65,63 @@ pub fn set_settings_frame(
     builder: &mut http2::client::Builder,
     config: &Http2Config,
 ) -> Result<()> {
+    // Only settings named in `settings_order` are applied. The http2 crate
+    // emits every value set on the builder (appending out-of-order ones at
+    // the end), so values present in `[settings]` but absent from the order
+    // list must not be set here at all — generated profiles rely on that for
+    // placeholder values such as a formal `enable_push = true`.
+    let order: Option<std::collections::HashSet<String>> = config
+        .settings_order
+        .as_ref()
+        .map(|o| o.iter().map(|s| s.to_ascii_lowercase()).collect());
+    let has = |name: &str| order.as_ref().is_none_or(|set| set.contains(name));
+
     if let Some(settings) = &config.settings {
-        if let Some(v) = settings.header_table_size {
+        if has("header_table_size")
+            && let Some(v) = settings.header_table_size
+        {
             builder.header_table_size(v);
         }
 
-        if let Some(v) = settings.initial_window_size {
+        if has("initial_window_size")
+            && let Some(v) = settings.initial_window_size
+        {
             builder.initial_window_size(v);
         }
 
-        if let Some(v) = settings.max_frame_size {
+        if has("max_frame_size")
+            && let Some(v) = settings.max_frame_size
+        {
             builder.max_frame_size(v);
         }
 
-        if let Some(v) = settings.max_concurrent_streams {
+        if has("max_concurrent_streams")
+            && let Some(v) = settings.max_concurrent_streams
+        {
             builder.max_concurrent_streams(v);
         }
 
-        builder.enable_push(settings.enable_push);
+        if has("enable_push")
+            && let Some(v) = settings.enable_push
+        {
+            builder.enable_push(v);
+        }
 
-        if let Some(v) = settings.max_header_list_size {
+        if has("max_header_list_size")
+            && let Some(v) = settings.max_header_list_size
+        {
             builder.max_header_list_size(v);
         }
 
-        if let Some(v) = settings.enable_connect_protocol {
+        if has("enable_connect_protocol")
+            && let Some(v) = settings.enable_connect_protocol
+        {
             builder.enable_connect_protocol(v);
         }
 
-        if let Some(v) = settings.no_rfc7540_priorities {
+        if has("no_rfc7540_priorities")
+            && let Some(v) = settings.no_rfc7540_priorities
+        {
             builder.no_rfc7540_priorities(v);
         }
     }

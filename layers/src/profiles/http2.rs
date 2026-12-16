@@ -48,7 +48,7 @@ pub struct H2HeadersPriority {
 #[allow(dead_code)]
 pub struct Settings {
     pub header_table_size: Option<u32>,
-    pub enable_push: bool,
+    pub enable_push: Option<bool>,
     pub max_concurrent_streams: Option<u32>,
     pub initial_window_size: Option<u32>,
     pub max_frame_size: Option<u32>,
@@ -178,9 +178,11 @@ impl Http2Config {
                         }
                     }
                     "enable_push" => {
-                        let val = if settings.enable_push { 1u32 } else { 0u32 };
-                        bytes.extend_from_slice(&2u16.to_be_bytes());
-                        bytes.extend_from_slice(&val.to_be_bytes());
+                        if let Some(val) = settings.enable_push {
+                            bytes.extend_from_slice(&2u16.to_be_bytes());
+                            let val = if val { 1u32 } else { 0u32 };
+                            bytes.extend_from_slice(&val.to_be_bytes());
+                        }
                     }
                     "max_concurrent_streams" => {
                         if let Some(val) = settings.max_concurrent_streams {
