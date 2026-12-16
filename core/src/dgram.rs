@@ -259,7 +259,7 @@ impl UdpListener {
             addr,
             Duration::from_secs(10),
             Duration::from_secs(120),
-            100,
+            1000,
         )
         .await
     }
