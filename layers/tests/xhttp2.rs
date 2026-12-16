@@ -1,7 +1,6 @@
 use bytes::Bytes;
 use cray_core::*;
 use http::Request;
-use std::io::Write;
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
@@ -12,23 +11,15 @@ fn bcx(side: Side) -> BuildCx {
     }
 }
 
-fn make_h2_profile(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "cray-xhttp2-test-{tag}-{}-{}",
-        std::process::id(),
-        rand::random::<u64>()
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    let profile_path = dir.join("profile.toml");
-    let mut file = std::fs::File::create(&profile_path).expect("create profile file");
-
-    let profile_content = r#"
+const FP_TOML: &str = r#"
 [settings]
 header_table_size = 4096
 enable_push = false
 initial_window_size = 65535
 max_frame_size = 16384
+"#;
 
+const HDR_BASIC_TOML: &str = r#"
 [uplink]
 headers_order = ["x-session-id", "user-agent"]
 
@@ -43,30 +34,75 @@ headers_order = ["x-session-id", "user-agent"]
 "x-session-id" = "id"
 "user-agent" = "cray-test"
 "#;
-    file.write_all(profile_content.as_bytes())
-        .expect("write profile");
-    profile_path
+
+fn write_two(tag: &str, fp_content: &str, hdr_content: &str) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "cray-xhttp2-test-{tag}-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let fp_path = dir.join("fingerprint.toml");
+    let hdr_path = dir.join("headers.toml");
+    std::fs::write(&fp_path, fp_content).expect("write fingerprint");
+    std::fs::write(&hdr_path, hdr_content).expect("write headers");
+    (fp_path, hdr_path)
+}
+
+fn make_h2_profile(tag: &str) -> (PathBuf, PathBuf) {
+    write_two(tag, FP_TOML, HDR_BASIC_TOML)
 }
 
 fn build_xhttp2(
     host: &str,
     path: &str,
     method: &str,
-    config: &str,
+    fp: &str,
+    hdr: &str,
     side: Side,
 ) -> anyhow::Result<Box<dyn Layer>> {
-    build_xhttp2_mode(host, path, method, config, side, "StreamUp")
+    build_xhttp2_mode(host, path, method, fp, hdr, side, "StreamUp")
 }
 
 #[tokio::test]
 async fn test_xhttp2_build_validation() {
-    let profile = make_h2_profile("validation");
-    let profile_str = profile.to_str().unwrap();
+    let (fp, hdr) = make_h2_profile("validation");
+    let (fp_str, hdr_str) = (fp.to_str().unwrap(), hdr.to_str().unwrap());
 
     // Valid
-    assert!(build_xhttp2("example.com", "/test", "POST", profile_str, Side::Inbound).is_ok());
-    assert!(build_xhttp2("example.com", "/test", "POST", profile_str, Side::Outbound).is_ok());
-    assert!(build_xhttp2("example.com", "/test", "GET", profile_str, Side::Inbound).is_err());
+    assert!(
+        build_xhttp2(
+            "example.com",
+            "/test",
+            "POST",
+            fp_str,
+            hdr_str,
+            Side::Inbound
+        )
+        .is_ok()
+    );
+    assert!(
+        build_xhttp2(
+            "example.com",
+            "/test",
+            "POST",
+            fp_str,
+            hdr_str,
+            Side::Outbound
+        )
+        .is_ok()
+    );
+    assert!(
+        build_xhttp2(
+            "example.com",
+            "/test",
+            "GET",
+            fp_str,
+            hdr_str,
+            Side::Inbound
+        )
+        .is_err()
+    );
 
     // Missing fields
     let mut reg = Registry::new();
@@ -76,7 +112,8 @@ async fn test_xhttp2_build_validation() {
     let no_method: toml::Table = r#"host = "example.com"
 path = "/test"
 mode = "StreamUp"
-config = "/tmp/fake""#
+config = "/tmp/fake"
+headers = "/tmp/fake-hdr""#
         .parse()
         .unwrap();
     assert!(factory(&no_method, &bcx(Side::Inbound)).is_err());
@@ -91,14 +128,15 @@ method = "POST""#
 
 #[tokio::test]
 async fn test_xhttp2_roundtrip_data() {
-    let profile = make_h2_profile("roundtrip");
-    let profile_str = profile.to_str().unwrap();
+    let (fp, hdr) = make_h2_profile("roundtrip");
+    let (fp_str, hdr_str) = (fp.to_str().unwrap(), hdr.to_str().unwrap());
 
     let server_layer = build_xhttp2(
         "127.0.0.1",
         "/split-http",
         "POST",
-        profile_str,
+        fp_str,
+        hdr_str,
         Side::Inbound,
     )
     .expect("server build");
@@ -107,7 +145,8 @@ async fn test_xhttp2_roundtrip_data() {
         "127.0.0.1",
         "/split-http",
         "POST",
-        profile_str,
+        fp_str,
+        hdr_str,
         Side::Outbound,
     )
     .expect("client build");
@@ -198,14 +237,18 @@ async fn test_xhttp2_large_buffers_throughput() {
             "PUT"
         };
 
-        let profile = make_h2_profile(&format!("stress-{round}"));
-        let profile_str = profile.to_str().unwrap();
+        let (fp, hdr) = make_h2_profile(&format!("stress-{round}"));
+        let (fp_str, hdr_str) = (
+            fp.to_str().unwrap().to_string(),
+            hdr.to_str().unwrap().to_string(),
+        );
 
         let server_layer = build_xhttp2(
             "127.0.0.1",
             "/split-http",
             method,
-            profile_str,
+            &fp_str,
+            &hdr_str,
             Side::Inbound,
         )
         .expect("server build");
@@ -214,7 +257,8 @@ async fn test_xhttp2_large_buffers_throughput() {
             "127.0.0.1",
             "/split-http",
             method,
-            profile_str,
+            &fp_str,
+            &hdr_str,
             Side::Outbound,
         )
         .expect("client build");
@@ -354,31 +398,14 @@ async fn test_xhttp2_large_buffers_throughput() {
     }
 }
 
-fn write_profile(tag: &str, content: &str) -> PathBuf {
-    use std::io::Write as _;
-
-    let dir = std::env::temp_dir().join(format!(
-        "cray-xhttp2-test-{tag}-{}-{}",
-        std::process::id(),
-        rand::random::<u64>()
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    let profile_path = dir.join("profile.toml");
-    let mut file = std::fs::File::create(&profile_path).expect("create profile file");
-    file.write_all(content.as_bytes()).expect("write profile");
-    profile_path
+fn write_profile(tag: &str, headers_content: &str) -> (PathBuf, PathBuf) {
+    write_two(tag, FP_TOML, headers_content)
 }
 
-fn make_direction_profile(tag: &str) -> PathBuf {
+fn make_direction_profile(tag: &str) -> (PathBuf, PathBuf) {
     write_profile(
         tag,
         r#"
-[settings]
-header_table_size = 4096
-enable_push = false
-initial_window_size = 65535
-max_frame_size = 16384
-
 [uplink]
 headers_order = ["x-up-id", "user-agent"]
 
@@ -410,18 +437,12 @@ data = "id"
     )
 }
 
-fn make_reject_profile(tag: &str, body_path: &str) -> PathBuf {
+fn make_reject_profile(tag: &str, body_path: &str) -> (PathBuf, PathBuf) {
     write_profile(
         tag,
         &format!(
             r#"
 reject_status = 418
-
-[settings]
-header_table_size = 4096
-enable_push = false
-initial_window_size = 65535
-max_frame_size = 16384
 
 [http_headers]
 "x-session-id" = "id"
@@ -502,22 +523,38 @@ fn assert_header(resp: &http::Response<http2::RecvStream>, name: &str, expected:
 
 #[tokio::test]
 async fn test_xhttp2_legacy_flat_profile_still_works() {
-    let profile = write_profile(
+    let (fp, hdr) = write_profile(
         "legacy-flat",
         r#"
-[settings]
-header_table_size = 4096
-enable_push = false
-
 [http_headers]
 "x-session-id" = "id"
 "user-agent" = "cray-test"
 "#,
     );
-    let profile_str = profile.to_str().unwrap();
+    let (fp_str, hdr_str) = (fp.to_str().unwrap(), hdr.to_str().unwrap());
 
-    assert!(build_xhttp2("example.com", "/test", "POST", profile_str, Side::Inbound).is_ok());
-    assert!(build_xhttp2("example.com", "/test", "POST", profile_str, Side::Outbound).is_ok());
+    assert!(
+        build_xhttp2(
+            "example.com",
+            "/test",
+            "POST",
+            fp_str,
+            hdr_str,
+            Side::Inbound
+        )
+        .is_ok()
+    );
+    assert!(
+        build_xhttp2(
+            "example.com",
+            "/test",
+            "POST",
+            fp_str,
+            hdr_str,
+            Side::Outbound
+        )
+        .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -530,14 +567,18 @@ async fn test_xhttp2_reject_custom_page() {
     ));
     std::fs::write(&body_path, html).expect("write reject page");
 
-    let profile = make_reject_profile("reject-page", body_path.to_str().unwrap());
-    let profile_str = profile.to_str().unwrap().to_string();
+    let (fp, hdr) = make_reject_profile("reject-page", body_path.to_str().unwrap());
+    let (fp_str, hdr_str) = (
+        fp.to_str().unwrap().to_string(),
+        hdr.to_str().unwrap().to_string(),
+    );
 
     let server_layer = build_xhttp2(
         "127.0.0.1",
         "/split-http",
         "POST",
-        &profile_str,
+        &fp_str,
+        &hdr_str,
         Side::Inbound,
     )
     .expect("server build");
@@ -563,14 +604,18 @@ async fn test_xhttp2_reject_custom_page() {
 
 #[tokio::test]
 async fn test_xhttp2_per_direction_headers_and_responses() {
-    let profile = make_direction_profile("per-dir");
-    let profile_str = profile.to_str().unwrap().to_string();
+    let (fp, hdr) = make_direction_profile("per-dir");
+    let (fp_str, hdr_str) = (
+        fp.to_str().unwrap().to_string(),
+        hdr.to_str().unwrap().to_string(),
+    );
 
     let server_layer = build_xhttp2(
         "127.0.0.1",
         "/split-http",
         "POST",
-        &profile_str,
+        &fp_str,
+        &hdr_str,
         Side::Inbound,
     )
     .expect("server build");
@@ -616,16 +661,10 @@ async fn test_xhttp2_per_direction_headers_and_responses() {
     assert_header(&post_resp, "data", &sid);
 }
 
-fn make_packet_profile(tag: &str) -> PathBuf {
+fn make_packet_profile(tag: &str) -> (PathBuf, PathBuf) {
     write_profile(
         tag,
         r#"
-[settings]
-header_table_size = 4096
-enable_push = false
-initial_window_size = 65535
-max_frame_size = 16384
-
 [uplink]
 headers_order = ["x-session-id", "x-packet-seq", "user-agent"]
 
@@ -648,7 +687,8 @@ fn build_xhttp2_mode(
     host: &str,
     path: &str,
     method: &str,
-    config: &str,
+    fp: &str,
+    hdr: &str,
     side: Side,
     mode: &str,
 ) -> anyhow::Result<Box<dyn Layer>> {
@@ -660,7 +700,8 @@ fn build_xhttp2_mode(
 host = "{host}"
 path = "{path}"
 method = "{method}"
-config = "{config}"
+config = "{fp}"
+headers = "{hdr}"
 mode = "{mode}"
 "#
     );
@@ -687,12 +728,13 @@ async fn within<F: Future>(what: &str, f: F) -> F::Output {
         .unwrap_or_else(|_| panic!("{what}: timed out"))
 }
 
-fn packet_layer(profile: &std::path::Path, side: Side) -> Box<dyn Layer> {
+fn packet_layer(fp: &std::path::Path, hdr: &std::path::Path, side: Side) -> Box<dyn Layer> {
     build_xhttp2_mode(
         "127.0.0.1",
         "/split-http",
         "POST",
-        profile.to_str().unwrap(),
+        fp.to_str().unwrap(),
+        hdr.to_str().unwrap(),
         side,
         PACKET_MODE,
     )
@@ -718,11 +760,11 @@ fn spawn_server_handshake(
 
 async fn packet_up_pair(tag: &str) -> (BoxedStream, BoxedStream, BoxedIncomingStream) {
     init_tracing();
-    let profile = make_packet_profile(tag);
+    let (fp, hdr) = make_packet_profile(tag);
     let (client_wire, server_wire) = duplex(1 << 20);
 
-    let server = spawn_server_handshake(packet_layer(&profile, Side::Inbound), server_wire);
-    let client_layer = packet_layer(&profile, Side::Outbound);
+    let server = spawn_server_handshake(packet_layer(&fp, &hdr, Side::Inbound), server_wire);
+    let client_layer = packet_layer(&fp, &hdr, Side::Outbound);
     let client = tokio::spawn(async move {
         let mut cx = Cx::default();
         match client_layer
@@ -857,9 +899,9 @@ async fn body_ends_cleanly(mut body: http2::RecvStream) -> bool {
 #[tokio::test]
 async fn test_xhttp2_packet_up_server_reorders_raw_posts() {
     init_tracing();
-    let profile = make_packet_profile("pu-server-raw");
+    let (fp, hdr) = make_packet_profile("pu-server-raw");
     let (client_wire, server_wire) = duplex(1 << 20);
-    let server = spawn_server_handshake(packet_layer(&profile, Side::Inbound), server_wire);
+    let server = spawn_server_handshake(packet_layer(&fp, &hdr, Side::Inbound), server_wire);
     let mut sr = manual_h2_client(client_wire).await;
     let mut incoming = within("server handshake", server).await.unwrap();
     let sid = "c".repeat(32);
@@ -928,9 +970,9 @@ async fn test_xhttp2_packet_up_server_rejects_malformed_posts() {
     use cray_layers::transport::xhttp2::client::MAX_BODY;
 
     init_tracing();
-    let profile = make_packet_profile("pu-server-malformed");
+    let (fp, hdr) = make_packet_profile("pu-server-malformed");
     let (client_wire, server_wire) = duplex(1 << 20);
-    let server = spawn_server_handshake(packet_layer(&profile, Side::Inbound), server_wire);
+    let server = spawn_server_handshake(packet_layer(&fp, &hdr, Side::Inbound), server_wire);
     let mut sr = manual_h2_client(client_wire).await;
     let mut incoming = within("server handshake", server).await.unwrap();
     let sid = "d".repeat(32);
@@ -982,16 +1024,36 @@ async fn test_xhttp2_packet_up_server_rejects_malformed_posts() {
 
 #[tokio::test]
 async fn test_xhttp2_mode_validation() {
-    let profile = make_packet_profile("mode-validation");
-    let p = profile.to_str().unwrap();
+    let (fp, hdr) = make_packet_profile("mode-validation");
+    let (p, h) = (fp.to_str().unwrap(), hdr.to_str().unwrap());
 
     assert!(
-        build_xhttp2_mode("example.com", "/test", "POST", p, Side::Inbound, "StreamUp").is_ok()
+        build_xhttp2_mode(
+            "example.com",
+            "/test",
+            "POST",
+            p,
+            h,
+            Side::Inbound,
+            "StreamUp"
+        )
+        .is_ok()
     );
     assert!(
-        build_xhttp2_mode("example.com", "/test", "POST", p, Side::Inbound, "PacketUp").is_ok()
+        build_xhttp2_mode(
+            "example.com",
+            "/test",
+            "POST",
+            p,
+            h,
+            Side::Inbound,
+            "PacketUp"
+        )
+        .is_ok()
     );
-    assert!(build_xhttp2_mode("example.com", "/test", "POST", p, Side::Inbound, "nope").is_err());
+    assert!(
+        build_xhttp2_mode("example.com", "/test", "POST", p, h, Side::Inbound, "nope").is_err()
+    );
 
     let mut reg = Registry::new();
     cray_layers::register(&mut reg);
@@ -1000,7 +1062,8 @@ async fn test_xhttp2_mode_validation() {
         r#"host = "example.com"
 path = "/test"
 method = "POST"
-config = "{p}""#
+config = "{p}"
+headers = "{h}""#
     )
     .parse()
     .unwrap();
@@ -1009,19 +1072,13 @@ config = "{p}""#
 
 // ============ packet-up retry ============
 // Клиент должен ретраить чужой не-200 (CF/nginx) и НЕ ретраить наш reject_status.
-fn make_retry_profile(tag: &str, reject_status: u16, retries: u8) -> PathBuf {
+fn make_retry_profile(tag: &str, reject_status: u16, retries: u8) -> (PathBuf, PathBuf) {
     write_profile(
         tag,
         &format!(
             r#"
 reject_status = {reject_status}
 retries = {retries}
-
-[settings]
-header_table_size = 4096
-enable_push = false
-initial_window_size = 65535
-max_frame_size = 16384
 
 [uplink]
 headers_order = ["x-session-id", "x-packet-seq", "user-agent"]
@@ -1107,7 +1164,7 @@ async fn run_flaky_packet_server(
 #[tokio::test]
 async fn test_xhttp2_packet_up_retries_transient_then_delivers() {
     init_tracing();
-    let profile = make_retry_profile("pu-retry-ok", 418, 5);
+    let (fp, hdr) = make_retry_profile("pu-retry-ok", 418, 5);
     let attempts: AttemptMap = Default::default();
     let delivered: BodyLog = Default::default();
 
@@ -1120,7 +1177,7 @@ async fn test_xhttp2_packet_up_retries_transient_then_delivers() {
         });
     }
 
-    let client_layer = packet_layer(&profile, Side::Outbound);
+    let client_layer = packet_layer(&fp, &hdr, Side::Outbound);
     let mut client = within("client handshake", async {
         let mut cx = Cx::default();
         match client_layer
@@ -1160,7 +1217,7 @@ async fn test_xhttp2_packet_up_retries_transient_then_delivers() {
 #[tokio::test]
 async fn test_xhttp2_packet_up_no_retry_on_backend_reject() {
     init_tracing();
-    let profile = make_retry_profile("pu-retry-reject", 418, 5);
+    let (fp, hdr) = make_retry_profile("pu-retry-reject", 418, 5);
     let attempts: AttemptMap = Default::default();
     let delivered: BodyLog = Default::default();
 
@@ -1174,7 +1231,7 @@ async fn test_xhttp2_packet_up_no_retry_on_backend_reject() {
         });
     }
 
-    let client_layer = packet_layer(&profile, Side::Outbound);
+    let client_layer = packet_layer(&fp, &hdr, Side::Outbound);
     let mut client = within("client handshake", async {
         let mut cx = Cx::default();
         match client_layer
@@ -1205,18 +1262,12 @@ async fn test_xhttp2_packet_up_no_retry_on_backend_reject() {
 async fn test_xhttp2_packet_up_retry_delay_respected() {
     init_tracing();
     // base delay 300ms: backoff 300, 600, ... — меряем паузы между попытками на сервере
-    let profile = write_profile(
+    let (fp, hdr) = write_profile(
         "pu-retry-delay",
         r#"
 reject_status = 418
 retries = 5
 retry_timeout_ms = 300
-
-[settings]
-header_table_size = 4096
-enable_push = false
-initial_window_size = 65535
-max_frame_size = 16384
 
 [uplink]
 headers_order = ["x-session-id", "x-packet-seq", "user-agent"]
@@ -1289,7 +1340,7 @@ headers_order = ["x-session-id", "user-agent"]
         });
     }
 
-    let client_layer = packet_layer(&profile, Side::Outbound);
+    let client_layer = packet_layer(&fp, &hdr, Side::Outbound);
     let mut client = within("client handshake", async {
         let mut cx = Cx::default();
         match client_layer

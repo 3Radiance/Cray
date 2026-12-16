@@ -1,6 +1,6 @@
+use bytes::Bytes;
 use cray_core::*;
 use http::Request;
-use std::io::Write;
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
@@ -11,47 +11,48 @@ fn bcx(side: Side) -> BuildCx {
     }
 }
 
-fn write_profile(tag: &str, content: &str) -> PathBuf {
+const FP_TOML: &str = r#"
+[settings]
+header_table_size = 4096
+enable_push = false
+initial_window_size = 65535
+max_frame_size = 16384
+"#;
+
+fn write_two(tag: &str, fp_content: &str, hdr_content: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "cray-h2-test-{tag}-{}-{}",
         std::process::id(),
         rand::random::<u64>()
     ));
     std::fs::create_dir_all(&dir).expect("create temp dir");
-    let profile_path = dir.join("profile.toml");
-    let mut file = std::fs::File::create(&profile_path).expect("create profile file");
-    file.write_all(content.as_bytes()).expect("write profile");
-    profile_path
+    let fp_path = dir.join("fingerprint.toml");
+    let hdr_path = dir.join("headers.toml");
+    std::fs::write(&fp_path, fp_content).expect("write fingerprint");
+    std::fs::write(&hdr_path, hdr_content).expect("write headers");
+    (fp_path, hdr_path)
 }
 
-fn make_flat_profile(tag: &str) -> PathBuf {
+fn write_profile(tag: &str, headers_content: &str) -> (PathBuf, PathBuf) {
+    write_two(tag, FP_TOML, headers_content)
+}
+
+fn make_flat_profile(tag: &str) -> (PathBuf, PathBuf) {
     write_profile(
         tag,
         r#"
-[settings]
-header_table_size = 4096
-enable_push = false
-initial_window_size = 65535
-max_frame_size = 16384
-
 [http_headers]
 "user-agent" = "cray-test"
 "#,
     )
 }
 
-fn make_response_reject_profile(tag: &str, body_path: &str) -> PathBuf {
+fn make_response_reject_profile(tag: &str, body_path: &str) -> (PathBuf, PathBuf) {
     write_profile(
         tag,
         &format!(
             r#"
 reject_status = 505
-
-[settings]
-header_table_size = 4096
-enable_push = false
-initial_window_size = 65535
-max_frame_size = 16384
 
 [response]
 headers_order = ["server", "content-type"]
@@ -76,7 +77,9 @@ fn build_http2(
     host: &str,
     path: &str,
     method: &str,
-    config: Option<&str>,
+    mode: &str,
+    fp: Option<&str>,
+    hdr: Option<&str>,
     side: Side,
 ) -> anyhow::Result<Box<dyn Layer>> {
     let mut reg = Registry::new();
@@ -87,10 +90,14 @@ fn build_http2(
 host = "{host}"
 path = "{path}"
 method = "{method}"
+mode = "{mode}"
 "#
     );
-    if let Some(config) = config {
-        toml_str.push_str(&format!("config = \"{config}\"\n"));
+    if let Some(fp) = fp {
+        toml_str.push_str(&format!("config = \"{fp}\"\n"));
+    }
+    if let Some(hdr) = hdr {
+        toml_str.push_str(&format!("headers = \"{hdr}\"\n"));
     }
     let params: toml::Table = toml_str.parse().unwrap();
     factory(&params, &bcx(side))
@@ -128,14 +135,16 @@ fn assert_header(resp: &http::Response<http2::RecvStream>, name: &str, expected:
 
 #[tokio::test]
 async fn test_http2_roundtrip_data() {
-    let profile = make_flat_profile("roundtrip");
-    let profile_str = profile.to_str().unwrap();
+    let (fp, hdr) = make_flat_profile("roundtrip");
+    let (fp_str, hdr_str) = (fp.to_str().unwrap(), hdr.to_str().unwrap());
 
     let server_layer = build_http2(
         "127.0.0.1",
         "/tun",
         "POST",
-        Some(profile_str),
+        "tunnel",
+        Some(fp_str),
+        Some(hdr_str),
         Side::Inbound,
     )
     .expect("server build");
@@ -143,7 +152,9 @@ async fn test_http2_roundtrip_data() {
         "127.0.0.1",
         "/tun",
         "POST",
-        Some(profile_str),
+        "tunnel",
+        Some(fp_str),
+        Some(hdr_str),
         Side::Outbound,
     )
     .expect("client build");
@@ -223,14 +234,19 @@ async fn test_http2_response_headers_and_reject_page() {
     ));
     std::fs::write(&body_path, html).expect("write reject page");
 
-    let profile = make_response_reject_profile("resp-reject", body_path.to_str().unwrap());
-    let profile_str = profile.to_str().unwrap().to_string();
+    let (fp, hdr) = make_response_reject_profile("resp-reject", body_path.to_str().unwrap());
+    let (fp_str, hdr_str) = (
+        fp.to_str().unwrap().to_string(),
+        hdr.to_str().unwrap().to_string(),
+    );
 
     let server_layer = build_http2(
         "127.0.0.1",
         "/tun",
         "POST",
-        Some(&profile_str),
+        "tunnel",
+        Some(&fp_str),
+        Some(&hdr_str),
         Side::Inbound,
     )
     .expect("server build");
@@ -285,4 +301,220 @@ async fn test_http2_response_headers_and_reject_page() {
     assert_header(&resp2, "x-reject", "cray-page");
     assert_header(&resp2, "content-type", "text/html");
     assert_eq!(read_body(resp2.into_body()).await, html.as_bytes());
+}
+
+#[tokio::test]
+async fn test_http2_unary_mode_validation() {
+    let (fp, hdr) = write_profile(
+        "unary-validation",
+        "[http_headers]\n\"user-agent\" = \"cray-test\"\n",
+    );
+    let (fp_str, hdr_str) = (fp.to_str().unwrap(), hdr.to_str().unwrap());
+
+    assert!(
+        build_http2(
+            "example.com",
+            "/tun",
+            "POST",
+            "tunnel",
+            Some(fp_str),
+            Some(hdr_str),
+            Side::Outbound
+        )
+        .is_ok()
+    );
+    assert!(
+        build_http2(
+            "example.com",
+            "/tun",
+            "POST",
+            "unary",
+            Some(fp_str),
+            Some(hdr_str),
+            Side::Outbound
+        )
+        .is_ok()
+    );
+    assert!(
+        build_http2(
+            "example.com",
+            "/tun",
+            "POST",
+            "nope",
+            Some(fp_str),
+            Some(hdr_str),
+            Side::Outbound
+        )
+        .is_err()
+    );
+    // inbound supports tunnel only
+    assert!(
+        build_http2(
+            "example.com",
+            "/tun",
+            "POST",
+            "tunnel",
+            Some(fp_str),
+            Some(hdr_str),
+            Side::Inbound
+        )
+        .is_ok()
+    );
+    assert!(
+        build_http2(
+            "example.com",
+            "/tun",
+            "POST",
+            "unary",
+            Some(fp_str),
+            Some(hdr_str),
+            Side::Inbound
+        )
+        .is_err()
+    );
+
+    // missing mode field
+    let mut reg = Registry::new();
+    cray_layers::register(&mut reg);
+    let factory = reg.get("http2").unwrap();
+    let no_mode: toml::Table = format!(
+        r#"host = "example.com"
+path = "/tun"
+method = "POST"
+config = "{fp_str}"
+headers = "{hdr_str}""#
+    )
+    .parse()
+    .unwrap();
+    match factory(&no_mode, &bcx(Side::Outbound)) {
+        Ok(_) => panic!("missing mode must be rejected"),
+        Err(e) => assert!(
+            format!("{e:#}").contains("mode"),
+            "missing mode must be named, got: {e:#}"
+        ),
+    }
+}
+
+/// Raw H2 server speaking unary: one request -> one 200 echo response.
+async fn run_unary_echo_server(wire: tokio::io::DuplexStream) {
+    let mut conn = http2::server::handshake(wire)
+        .await
+        .expect("server handshake");
+    while let Some(res) = conn.accept().await {
+        let Ok((req, mut respond)) = res else {
+            break;
+        };
+        assert_eq!(req.method(), http::Method::POST);
+        assert_eq!(req.uri().path(), "/dns");
+        assert_eq!(
+            req.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/dns-message"),
+            "unary must carry profile headers"
+        );
+        let mut body = req.into_body();
+        let mut buf = Vec::new();
+        while let Some(chunk) = body.data().await {
+            let chunk = chunk.expect("body data");
+            body.flow_control()
+                .release_capacity(chunk.len())
+                .expect("release");
+            buf.extend_from_slice(&chunk);
+        }
+        let r = http::Response::builder().status(200).body(()).unwrap();
+        let mut send = respond.send_response(r, false).expect("send response head");
+        send.send_data(Bytes::from(buf), true).expect("send echo");
+    }
+}
+
+async fn unary_client_stream(fp: &str, hdr: &str, wire: tokio::io::DuplexStream) -> BoxedStream {
+    let client_layer = build_http2(
+        "127.0.0.1",
+        "/dns",
+        "POST",
+        "unary",
+        Some(fp),
+        Some(hdr),
+        Side::Outbound,
+    )
+    .expect("client build");
+    let mut cx = Cx::default();
+    match client_layer
+        .call(Input::Stream(Box::pin(wire)), &mut cx)
+        .await
+        .expect("client handshake")
+    {
+        Output::Stream(s) => s,
+        _ => panic!("expected Output::Stream"),
+    }
+}
+
+fn dns_headers(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    write_profile(
+        tag,
+        r#"
+[http_headers]
+"content-type" = "application/dns-message"
+"user-agent" = "cray-test"
+"#,
+    )
+}
+
+#[tokio::test]
+async fn test_http2_unary_single_request_response() {
+    let (fp, hdr) = dns_headers("unary-single");
+    let (fp_str, hdr_str) = (fp.to_str().unwrap(), hdr.to_str().unwrap());
+    let (client_wire, server_wire) = duplex(1 << 20);
+    tokio::spawn(async move { run_unary_echo_server(server_wire).await });
+
+    let mut stream = unary_client_stream(fp_str, hdr_str, client_wire).await;
+    let query = b"\x12\x34\x01\x00query-payload";
+    stream.write_all(query).await.expect("write query");
+    let mut buf = vec![0u8; query.len()];
+    stream.read_exact(&mut buf).await.expect("read answer");
+    assert_eq!(&buf, query, "unary answer must equal the query echo");
+}
+
+#[tokio::test]
+async fn test_http2_unary_sequential_responses_in_order() {
+    let (fp, hdr) = dns_headers("unary-order");
+    let (fp_str, hdr_str) = (fp.to_str().unwrap(), hdr.to_str().unwrap());
+    let (client_wire, server_wire) = duplex(1 << 20);
+    tokio::spawn(async move { run_unary_echo_server(server_wire).await });
+
+    let mut stream = unary_client_stream(fp_str, hdr_str, client_wire).await;
+    for query in [b"first-query".as_slice(), b"second-query-longer".as_slice()] {
+        stream.write_all(query).await.expect("write query");
+        let mut buf = vec![0u8; query.len()];
+        stream.read_exact(&mut buf).await.expect("read answer");
+        assert_eq!(&buf, query, "answers must come back in request order");
+    }
+}
+
+#[tokio::test]
+async fn test_http2_unary_non200_is_read_error() {
+    let (fp, hdr) = dns_headers("unary-reject");
+    let (fp_str, hdr_str) = (fp.to_str().unwrap(), hdr.to_str().unwrap());
+    let (client_wire, server_wire) = duplex(1 << 20);
+    tokio::spawn(async move {
+        let mut conn = http2::server::handshake(server_wire)
+            .await
+            .expect("server handshake");
+        while let Some(res) = conn.accept().await {
+            let Ok((_req, mut respond)) = res else {
+                break;
+            };
+            let r = http::Response::builder().status(500).body(()).unwrap();
+            let _ = respond.send_response(r, true);
+        }
+    });
+
+    let mut stream = unary_client_stream(fp_str, hdr_str, client_wire).await;
+    stream.write_all(b"query").await.expect("write query");
+    let mut buf = [0u8; 5];
+    assert!(
+        stream.read_exact(&mut buf).await.is_err(),
+        "non-200 unary response must surface as a read error"
+    );
 }

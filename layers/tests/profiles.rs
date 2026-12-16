@@ -43,7 +43,6 @@ fn h2_ok() -> String {
     r#"
 settings_order = ["enable_push", "header_table_size", "max_concurrent_streams", "initial_window_size", "max_frame_size"]
 pseudo_headers_order = [":method", ":authority", ":scheme", ":path"]
-headers_order = ["accept", "user-agent"]
 
 [settings]
 header_table_size = 65535
@@ -51,6 +50,13 @@ enable_push = false
 max_concurrent_streams = 100
 initial_window_size = 65535
 max_frame_size = 16384
+"#
+    .into()
+}
+
+fn hdr_ok() -> String {
+    r#"
+headers_order = ["accept", "user-agent"]
 
 [http_headers]
 "accept" = "*/*"
@@ -61,6 +67,10 @@ max_frame_size = 16384
 
 fn h2_with_top(extra: &str) -> String {
     format!("{extra}\n{}", h2_ok())
+}
+
+fn hdr_with_top(extra: &str) -> String {
+    format!("{extra}\n{}", hdr_ok())
 }
 
 fn h2_with_setting(key: &str, value: &str) -> String {
@@ -78,14 +88,34 @@ fn h2_with_setting(key: &str, value: &str) -> String {
 }
 
 fn build_client(tls: &str, h2: &str) -> Result<(), String> {
+    build_client_hdr(tls, h2, &hdr_ok())
+}
+
+fn build_client_hdr(tls: &str, h2: &str, hdr: &str) -> Result<(), String> {
     let dir = tmpdir("case");
-    let (tls_path, h2_path) = (dir.join("tls.toml"), dir.join("http2.toml"));
+    let (tls_path, h2_path, hdr_path) = (
+        dir.join("tls.toml"),
+        dir.join("http2.toml"),
+        dir.join("headers.toml"),
+    );
     std::fs::write(&tls_path, tls).unwrap();
     std::fs::write(&h2_path, h2).unwrap();
-    build_client_paths(tls_path.to_str().unwrap(), h2_path.to_str().unwrap())
+    std::fs::write(&hdr_path, hdr).unwrap();
+    build_client_paths_hdr(
+        tls_path.to_str().unwrap(),
+        h2_path.to_str().unwrap(),
+        hdr_path.to_str().unwrap(),
+    )
 }
 
 fn build_client_paths(tls_path: &str, h2_path: &str) -> Result<(), String> {
+    let dir = tmpdir("paths");
+    let hdr_path = dir.join("headers.toml");
+    std::fs::write(&hdr_path, hdr_ok()).unwrap();
+    build_client_paths_hdr(tls_path, h2_path, hdr_path.to_str().unwrap())
+}
+
+fn build_client_paths_hdr(tls_path: &str, h2_path: &str, hdr_path: &str) -> Result<(), String> {
     let cfg = format!(
         r#"
 [[inbound.layers]]
@@ -102,15 +132,17 @@ addr = "127.0.0.1:1"
 [[outbound.layers]]
 type = "tls"
 sni = "example.com"
-tls_path = '{tls_path}'
-http2_path = '{h2_path}'
+config = '{tls_path}'
+http2 = '{h2_path}'
 
 [[outbound.layers]]
 type = "http2"
 path = "/tun"
 host = "example.com"
 method = "POST"
+mode = "tunnel"
 config = '{h2_path}'
+headers = '{hdr_path}'
 
 [[outbound.layers]]
 type = "vless"
@@ -276,7 +308,7 @@ addr = "127.0.0.1:1"
 [[outbound.layers]]
 type = "tls"
 sni = "example.com"
-tls_path = '{}'
+config = '{}'
 [[outbound.layers]]
 type = "vless"
 uuid = "11111111-1111-4111-8111-111111111111"
@@ -309,18 +341,6 @@ settings_order = ["header_table_size", "max_frame_size"]
 header_table_size = 65535
 enable_push = false
 max_frame_size = 16384
-
-[uplink]
-headers_order = ["x-session-id"]
-
-[uplink.http_headers]
-"x-session-id" = "id"
-
-[downlink]
-headers_order = ["x-session-id"]
-
-[downlink.http_headers]
-"x-session-id" = "id"
 "#,
     )
     .unwrap();
@@ -337,8 +357,8 @@ addr = "127.0.0.1:1"
 [[outbound.layers]]
 type = "tls"
 sni = "example.com"
-tls_path = '{tls_path}'
-http2_path = '{xh2_path}'
+config = '{tls_path}'
+http2 = '{xh2_path}'
 [[outbound.layers]]
 type = "vless"
 uuid = "11111111-1111-4111-8111-111111111111"
@@ -370,9 +390,14 @@ fn generated_wreq_emulation_profiles_are_accepted() {
                 p if p.is_file() => p,
                 _ => h2_default.clone(),
             };
+            let hdr_path = sub.join("headers.toml");
             checked += 1;
-            build_client_paths(tls_path.to_str().unwrap(), h2_path.to_str().unwrap())
-                .unwrap_or_else(|e| panic!("wreq profile {} rejected: {e}", sub.display()));
+            build_client_paths_hdr(
+                tls_path.to_str().unwrap(),
+                h2_path.to_str().unwrap(),
+                hdr_path.to_str().unwrap(),
+            )
+            .unwrap_or_else(|e| panic!("wreq profile {} rejected: {e}", sub.display()));
         }
     }
     assert!(
@@ -392,7 +417,7 @@ fn plain_http2_profile_rejects_xhttp2_sections() {
 
 #[test]
 fn http2_bad_values_are_named() {
-    let cases: Vec<(&str, String, &str)> = vec![
+    let fp_cases: Vec<(&str, String, &str)> = vec![
         (
             "unknown pseudo header",
             h2_ok().replace(r#"":path"]"#, r#"":foo"]"#),
@@ -424,24 +449,39 @@ fn http2_bad_values_are_named() {
             "initial_stream_id",
         ),
         (
-            "invalid header name",
-            h2_ok().replace(r#""user-agent"]"#, r#""bad header"]"#),
-            "bad header",
-        ),
-        (
-            "invalid header value",
-            h2_ok().replace(r#""user-agent" = "test""#, "\"user-agent\" = \"a\\nb\""),
-            "user-agent",
-        ),
-        (
             "typo in key",
             h2_with_top("settngs_order = []"),
             "settngs_order",
         ),
     ];
+    let hdr_cases: Vec<(&str, String, &str)> = vec![
+        (
+            "invalid header name",
+            hdr_ok().replace(r#""user-agent"]"#, r#""bad header"]"#),
+            "bad header",
+        ),
+        (
+            "invalid header value",
+            hdr_ok().replace(r#""user-agent" = "test""#, "\"user-agent\" = \"a\\nb\""),
+            "user-agent",
+        ),
+        (
+            "typo in key",
+            hdr_with_top("settngs_order = []"),
+            "settngs_order",
+        ),
+    ];
     let mut failed = Vec::new();
-    for (case, profile, must_name) in &cases {
+    for (case, profile, must_name) in &fp_cases {
         let r = build_client(&render(&tls_ok()), profile);
+        if std::panic::catch_unwind(AssertUnwindSafe(|| expect_rejected(case, r, must_name)))
+            .is_err()
+        {
+            failed.push(*case);
+        }
+    }
+    for (case, hdr, must_name) in &hdr_cases {
+        let r = build_client_hdr(&render(&tls_ok()), &h2_ok(), hdr);
         if std::panic::catch_unwind(AssertUnwindSafe(|| expect_rejected(case, r, must_name)))
             .is_err()
         {
