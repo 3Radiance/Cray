@@ -23,12 +23,16 @@
 
 Cray builds a connection out of independent layers declared in a TOML file: a connection source, any number of transports, and a protocol at the end. Transport and protocol know nothing about each other, so a new protocol works over every transport, and a new transport carries every protocol.
 
+This is not marketing composability — the "pick from the menu" kind, where you choose a preset burger and take it or leave it. Cray is a kitchen: the layers are ingredients and tools, the config is your recipe. You don't choose a preset, you cook your own chain:
+
 ```text
-tcp → protocol
-tcp → tls → protocol
-tcp → tls → http2 → protocol
-tcp → tls → xhttp2 → auth → protocol
+tcp → tls → <any layers> → <your protocol>
+tcp → tls → http2 → <your protocol>
+tcp → tls → xhttp2 → auth → <your protocol>
+udp → <any layers> → <your protocol>
 ```
+
+Swap, reorder, insert or remove a layer — including your own. The protocol on top does not care what you put under it.
 
 > 🚧 Under active development. The layered core works; see [Status](#status) for what is still missing.
 
