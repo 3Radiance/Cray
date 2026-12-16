@@ -177,13 +177,12 @@ scalar keys before the first table header.
 ### `settings`: SETTINGS frame values
 
 Values advertised in the SETTINGS frame. Omitted optional keys are not sent.
-`enable_push` is a plain boolean and must be present whenever `[settings]`
-exists:
+`enable_push` is an optional boolean; omit it to not send the setting at all:
 
 | Field | Meaning |
 |---|---|
 | `header_table_size` | HPACK dynamic table size. Omit to leave it out. |
-| `enable_push` | Server push on/off. Always sent. |
+| `enable_push` | Server push on/off. Sent only when set **and** named in `settings_order`. |
 | `max_concurrent_streams` | Max concurrently active streams. Omit to leave it out. |
 | `initial_window_size` | Per-stream flow-control window. |
 | `max_frame_size` | Max frame payload size. |
@@ -412,7 +411,10 @@ fingerprint signal.
 - `settings_order` and `pseudo_headers_order` are validated when the outbound
   layer is built: unknown names stop startup instead of degrading silently.
   Check the spelling against the vocabularies above.
-- `enable_push` must be present whenever the `[settings]` table exists.
+- Only settings named in `settings_order` are applied to the wire, even if
+  present in `[settings]` (values outside the order are dropped, not
+  appended). `enable_push` is optional. `connection_window_update` is the
+  WINDOW_UPDATE increment itself; the builder adds 65535 internally.
 - Ranges are checked at startup: `max_frame_size` must be in 16384–16777215,
   `initial_window_size` and `connection_window_update` must not exceed
   2147483647, and `initial_stream_id` must be odd.

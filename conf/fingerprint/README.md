@@ -60,6 +60,11 @@ from the root profile but have their own UA/headers. Edge lives in `chrome/`
     # the generated_wreq_emulation_profiles_are_accepted test runs every
     # folder through the full Engine::build
 
+    # and, against the live tls.peet.ws (manual, not CI — needs network):
+    cargo run -p cray --bin fingerprint_peet
+    # compares JA4/Akamai hashes with tools/wreq_expected.json; profiles
+    # missing from that JSON are simply collected with --all
+
 ## Conversion notes
 
 Fields that cannot be expressed in the cray schema are marked with `# NOTE:`
@@ -67,26 +72,28 @@ comments right in the files. There are few of them:
 
 - `TLS_AES_128_CCM_SHA256` / `TLS_AES_256_CCM_8_SHA256` (okhttp3_13) were
   dropped: btls BoringSSL does not support them.
-- `mldsa44/65/87` (chrome v150+) were dropped: btls(-sys) 0.5.6 BoringSSL has
-  no ML-DSA sigalgs (that API exists only in the fork revision of btls used
-  by wreq).
 - `pre_shared_key` (PSK) is not expressible: it needs a client session cache,
-  which neither btls-0.5.6 nor cray has yet.
-- `grease_sigalgs_enabled` / `random_aes_hw_override` (chrome 152/154,
-  firefox) — fork-btls APIs, not available in stock btls.
+  which neither btls nor cray has yet (the option still shows up as a `# NOTE:`).
+- `random_aes_hw_override` (firefox) is a fork-btls API with no equivalent
+  here. (`aes_hw_override` itself is parsed but a no-op: newer BoringSSL
+  removed `SSL_CTX_set_aes_hw_override`; see [tls.md](../../docs/eng/tls.md).)
 - `connection_window_update` = `initial_connection_window_size - 65535`
   (the cray field is the WINDOW_UPDATE size, not the full window).
-- `enable_push` is a mandatory bool in `[settings]`; when wreq does not set
-  it (i.e. never sends it in SETTINGS), it is still written out, but left out
-  of `settings_order`, so it never reaches the frame.
+- `enable_push` is optional in `[settings]`; when wreq does not set it
+  (i.e. never sends it in SETTINGS), the generator writes a formal `true`
+  but leaves it out of `settings_order`, so the builder never sends it.
 - `enable_connect_protocol` / `no_rfc7540_priorities` are present in
   `settings_order` without values in every family (same as wreq — an id
   without a value is not sent); only Safari 18+ assigns a value (both `true`).
 
 Everything else from the old "missing" list is now supported by the schema:
 `key_shares`, `min_tls_version`/`max_tls_version`, `alps_use_new_codepoint`,
-`trust_anchors` (sorted/shuffled), `aes_hw_override`, explicit
-`initial_stream_id`, `priority_frames`, ALPS.
+`trust_anchors` (sorted/shuffled), ML-DSA sigalgs (`mldsa44/65/87` on
+Chrome 150+; btls is taken from git `0x676e67/btls` for this),
+`grease_sigalgs_enabled` (Chrome 152+), ECH GREASE (`enable_ech_grease`),
+`psk_dhe_ke`, explicit `initial_stream_id`, `priority_frames`, ALPS. Note
+Safari really sends a duplicate `rsa_pss_rsae_sha384` sigalg — the generator
+preserves it on purpose; JA4 counts it twice.
 
 ## Generation
 

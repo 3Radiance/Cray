@@ -58,6 +58,11 @@ Http2Config / headers-профили).
     cargo test -p cray-layers --test profiles
     # тест generated_wreq_emulation_profiles_are_accepted гоняет все папки через полный Engine::build
 
+    # и вживую по tls.peet.ws (вручную, не CI — нужна сеть):
+    cargo run -p cray --bin fingerprint_peet
+    # сверяет JA4/Akamai с tools/wreq_expected.json; профили, отсутствующие
+    # в JSON, с --all просто собираются (COLLECT)
+
 ## Примечания к конверсии
 
 Поля, которые нельзя выразить схемой cray, помечены `# NOTE:` прямо в
@@ -65,25 +70,28 @@ Http2Config / headers-профили).
 
 - `TLS_AES_128_CCM_SHA256` / `TLS_AES_256_CCM_8_SHA256` (okhttp3_13) удалены:
   btls BoringSSL их не поддерживает.
-- `mldsa44/65/87` (chrome v150+) удалены: в btls(-sys) 0.5.6 BoringSSL нет
-  ML-DSA sigalgs (это API fork-ревизии btls, которую использует wreq).
 - `pre_shared_key` (PSK) не выразим: нужен client session cache — его пока
-  нет ни в btls-0.5.6, ни в cray.
-- `grease_sigalgs_enabled` / `random_aes_hw_override` (chrome 152/154, firefox)
-  — API fork-btls, в обычном btls их нет.
+  нет ни в btls, ни в cray (опция по-прежнему помечается `# NOTE:`).
+- `random_aes_hw_override` (firefox) — API форка btls без эквивалента здесь.
+  (Сам `aes_hw_override` парсится, но ничего не делает: новый BoringSSL
+  удалил `SSL_CTX_set_aes_hw_override`; см. [tls.md](../../docs/ru/tls.md).)
 - `connection_window_update` = `initial_connection_window_size - 65535`
   (поле у cray — размер WINDOW_UPDATE, а не полное окно).
-- `enable_push` — обязательный bool в `[settings]`; если wreq его не задаёт
-  (не шлёт в SETTINGS), он всё равно прописан, но отсутствует в
-  `settings_order`, поэтому в фрейм не попадает.
+- `enable_push` в `[settings]` необязателен; если wreq его не задаёт
+  (не шлёт в SETTINGS), генератор пишет формальный `true`, но не включает его
+  в `settings_order`, поэтому билдер его не отправляет.
 - `enable_connect_protocol` / `no_rfc7540_priorities` у всех семейств стоят в
   `settings_order` без значений (как у wreq — id без значения не
   отправляется); реальное значение ставит только Safari 18+ (оба `true`).
 
 Всё остальное из старого списка «не хватает» уже поддерживается схемой:
 `key_shares`, `min_tls_version`/`max_tls_version`, `alps_use_new_codepoint`,
-`trust_anchors` (sorted/shuffled), `aes_hw_override`, начальный
-`initial_stream_id`, `priority_frames`, ALPS.
+`trust_anchors` (sorted/shuffled), ML-DSA sigalgs (`mldsa44/65/87` на
+Chrome 150+; btls для этого берётся из git `0x676e67/btls`),
+`grease_sigalgs_enabled` (Chrome 152+), ECH GREASE (`enable_ech_grease`),
+`psk_dhe_ke`, начальный `initial_stream_id`, `priority_frames`, ALPS.
+Учтите: Safari на самом деле шлёт дубль sigalg `rsa_pss_rsae_sha384` —
+генератор его сохраняет сознательно; JA4 считает его дважды.
 
 ## Генерация
 

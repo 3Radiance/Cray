@@ -199,8 +199,9 @@ the connection fails.
 
 ### `cipher_suites`: strict order, two blocks
 
-The list is joined with `:` and passed to `set_cipher_list`, with
-`set_preserve_tls13_cipher_list(true)` so your order survives verbatim.
+TLS 1.2 suites are joined with `:` and passed to `set_cipher_list`; TLS 1.3
+suites go through `set_tls13_ciphers` as an explicit ordered list, so both
+orders survive verbatim. A profile with only TLS 1.3 suites is valid.
 BoringSSL keeps TLS 1.3 and TLS 1.2 suites in two separate internal lists. They
 can never be interleaved: BoringSSL always emits them as two contiguous blocks
 (TLS 1.3 first, then TLS 1.2), however they are mixed in the config. Real
@@ -318,7 +319,7 @@ If the field is omitted, BoringSSL picks the shares itself (typically X25519
 plus the first PQ group from `curves`). Chrome/Opera/Safari/OkHttp behave
 exactly this way — only Firefox sets the list explicitly (`["X25519", "P-256"]`
 in older versions, `["X25519MLKEM768", "X25519", "P-256"]` in newer ones). An
-unknown name fails at startup. btls-0.5.6 limitation: the API only accepts key
+unknown name fails at startup. limitation: the API only accepts key
 shares per connection, so the value is validated when the profile is loaded
 and applied at handshake time.
 
@@ -443,12 +444,21 @@ Unknown names are a hard error, not a silent skip.
 - **`grease_enabled`**: injects GREASE values (random unknown cipher and
   extension codepoints). JA3/JA4 hashers normally strip GREASE, so this changes
   the wire bytes without changing the hash.
+- **`grease_sigalgs_enabled`**: injects one random GREASE value into the
+  `signature_algorithms` list. Unlike extension GREASE this one lands inside
+  the JA4_c sigalg segment; Chrome 152+ profiles enable it.
 - **`status_request`**: OCSP stapling request. Browsers send it by default.
 - **`signed_certificate_timestamp`**: Certificate Transparency SCT extension.
   Also on by default in browsers.
 - **`session_ticket`**: whether the `session_ticket` extension is sent. The
   connector is built per connection, so no session resumption happens; this
   only controls the extension's presence in the fingerprint.
+- **`psk_dhe_ke`**: PSK-DHE-KE resumption mode. `false` sets
+  `SSL_OP_NO_PSK_DHE_KE`, which also suppresses the `psk_key_exchange_modes`
+  extension entirely (and `pre_shared_key`). This is independent from
+  `session_ticket`: Firefox profiles without a session ticket also disable
+  PSK modes, while e.g. Safari keeps `psk_key_exchange_modes` with
+  `session_ticket = false`.
 - **`alps`**: Application-Layer Protocol Settings. Sends an ALPS payload for
   `h2`, encoded from the same `settings` and `settings_order` that drive the
   real HTTP/2 SETTINGS frame (see [http2.md](http2.md)). Browsers use that
@@ -459,12 +469,9 @@ Unknown names are a hard error, not a silent skip.
   the new one (`17513`, standard in modern browsers), `false` — the old
   experimental one. Only meaningful together with `alps = true`. Defaults to
   `false`, matching wreq; `true` is only needed to emulate Chrome 132+.
-- **`aes_hw_override`**: overrides BoringSSL's AES hardware acceleration
-  decision (`SSL_CTX_set_aes_hw_override`). `true` — always treat AES as
-  hardware-accelerated (browser profiles do this), `false` — always
-  software; the key omitted — the library decides from the CPU. It affects the
-  AES-vs-CHACHA20 preference on clients without acceleration, i.e. the actual
-  handshake bytes.
+- **`aes_hw_override`**: parsed for compatibility with generated browser
+  profiles, but currently a **no-op**: newer BoringSSL (the git btls we use)
+  removed `SSL_CTX_set_aes_hw_override`. The key is accepted and ignored.
 
 ### `delegated_credentials`: opt-in extension
 
@@ -486,13 +493,14 @@ Advertises the maximum TLS record size the outbound accepts (the
 `record_size_limit` extension, 16-bit value). Omit the key to leave the
 extension out.
 
-## ECH (not implemented yet)
+## ECH
 
-`enable_ech`, `enable_ech_grease` and `doh` are accepted by the config parser
-but are **currently ignored**: nothing in the connector reads them, so they do
-not add or remove an ECH extension. If you need an `encrypted_client_hello`
-position in the ClientHello, list it in `extensions_order`; the ECH payload
-itself is not produced yet. ECH lookup over DoH is planned.
+`enable_ech_grease = true` makes the connector emit ECH GREASE
+(`extensionEncryptedClientHello`, codepoint 65037) with a GREASE payload, on
+top of any `extensions_order` position you set for `encrypted_client_hello`.
+Real ECH (encrypted ClientHello with a public config fetched via DNS-over-HTTPS)
+is **not** implemented: `enable_ech` and `doh` are accepted by the parser but
+currently have no effect beyond ECH GREASE.
 
 ## JA3 / JA4 notes
 
