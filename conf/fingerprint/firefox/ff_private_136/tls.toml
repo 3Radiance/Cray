@@ -92,3 +92,4 @@ cert_compression = [
 ]
 enable_ech_grease = true
 signed_certificate_timestamp = true
+psk_dhe_ke = false

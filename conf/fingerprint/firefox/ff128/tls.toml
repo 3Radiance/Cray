@@ -84,3 +84,4 @@ key_shares = [
     "P-256",
 ]
 enable_ech_grease = true
+psk_dhe_ke = false

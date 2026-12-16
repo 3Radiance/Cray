@@ -27,4 +27,3 @@ header_table_size = 65536
 enable_push = false
 initial_window_size = 6291456
 max_header_list_size = 262144
-# NOTE: removed unsupported ciphers: mldsa44, mldsa65, mldsa87

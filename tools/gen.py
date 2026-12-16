@@ -39,8 +39,6 @@ CIPHER_MAP = {
     "TLS_RSA_WITH_3DES_EDE_CBC_SHA": "DES-CBC3-SHA",
 }
 UNSUPPORTED = {"TLS_AES_128_CCM_SHA256", "TLS_AES_256_CCM_8_SHA256"}
-# btls(-sys) vendored BoringSSL has no MLDSA TLS signature algorithms
-NO_MLDSA = {"mldsa44", "mldsa65", "mldsa87"}
 
 def ciphers(s):
     out, dropped = [], []
@@ -51,20 +49,6 @@ def ciphers(s):
 def uniq(s):
     seen = set()
     return [a for a in s.split(":") if not (a in seen or seen.add(a))]
-
-def uniq_no_mldsa(s):
-    """uniq() + drop MLDSA sigalgs unsupported by btls BoringSSL."""
-    out, dropped = [], []
-    seen = set()
-    for a in s.split(":"):
-        if a in seen:
-            continue
-        seen.add(a)
-        if a in NO_MLDSA:
-            dropped.append(a)
-            continue
-        out.append(a)
-    return out, dropped
 
 def toml_str(s):
     return '"%s"' % s.replace("\\", "\\\\").replace('"', '\\"')
@@ -528,7 +512,7 @@ def write_profile(browser, name, tls_pairs, h2_pairs, oses, h2_notes):
 
 def chrome_tls(variant, curves_list, sig, chrome9, trust_anchors=None):
     cl, dropped = ciphers(CHROME_CIPHER)
-    sig, sig_dropped = uniq_no_mldsa(sig)
+    sig = uniq(sig)
     kw = [("cipher_suites", cl), ("alpn", ALPN),
           ("curves", curves_list),
           ("signature_algorithms", sig),
@@ -542,17 +526,13 @@ def chrome_tls(variant, curves_list, sig, chrome9, trust_anchors=None):
         kw.append(("trust_anchors", trust_anchors))
     if variant in (3, 4, 5, 6, 7, 8, 9):
         kw.append(("permute_extensions", True))
-    if variant != 1:
+    if variant not in (1, 3):
         kw.append(("enable_ech_grease", True))
-    for x in (
-        "chrome/edge/opera: wreq pre_shared_key=true не выразимо в cray TlsConfig" if variant in (5, 6, 7, 8, 9) else None,
-        "chrome 152/154: grease_sigalgs_enabled — поля нет в cray (fork-btls only)" if chrome9 else None,
-    ):
-        if x:
-            n(x)
-    if sig_dropped:
-        n("wreq NEW_SIGALGS: в btls(-sys) 0.5.6 BoringSSL нет ML-DSA sigalgs — убраны: " + ", ".join(sig_dropped))
-    return kw, dropped + sig_dropped
+    if variant in (5, 6, 7, 8, 9):
+        n("chrome/edge/opera: wreq pre_shared_key=true не выразимо в cray TlsConfig")
+    if chrome9:
+        kw.append(("grease_sigalgs_enabled", True))
+    return kw, dropped
 
 def chrome_h2(hv):
     base = ["header_table_size", "enable_push", "max_concurrent_streams",
@@ -675,6 +655,7 @@ def firefox_tls(variant, cipher_n, curves_n, key_shares_n):
           ("extensions_order", FF_EXT),
           ("status_request", True),
           ("session_ticket", variant not in (3, 6)),
+          ("psk_dhe_ke", variant not in (3, 6)),
           ("delegated_credentials", FF_DELEGATED.split(":")),
           ("record_size_limit", 0x4001),
           ("aes_hw_override", True),
@@ -688,7 +669,7 @@ def firefox_tls(variant, cipher_n, curves_n, key_shares_n):
     if variant in (4, 6):
         kw.append(("signed_certificate_timestamp", True))
     if variant in (1, 4, 5, 6):
-        n("firefox tls_options!(%d): pre_shared_key/psk_skip_session_tickets/psk_dhe_ke — не выразимо в cray" % variant)
+        n("firefox tls_options!(%d): pre_shared_key/psk_skip_session_tickets — не выразимо в cray" % variant)
     if key_shares_n:
         n("firefox KEY_SHARES_%d: random_aes_hw_override — поля нет в cray (fork-btls only)" % key_shares_n)
     return kw
@@ -786,7 +767,9 @@ def safari_tls(variant, c, s, cu):
     cl, _ = ciphers(SAFARI_CIPHER[c])
     kw = [("cipher_suites", cl), ("alpn", ALPN),
           ("curves", SAFARI_CURVES[cu].split(":")),
-          ("signature_algorithms", uniq(SAFARI_SIGALGS[s])),
+          # NOTE: keep the duplicate rsa_pss_rsae_sha384 — Safari really
+          # sends it twice, and JA4 includes it twice (do not uniq() here).
+          ("signature_algorithms", SAFARI_SIGALGS[s].split(":")),
           ("cert_compression", ["zlib"]),
           ("grease_enabled", True), ("status_request", True),
           ("signed_certificate_timestamp", True), ("session_ticket", False),

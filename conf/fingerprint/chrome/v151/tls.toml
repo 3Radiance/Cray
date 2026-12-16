@@ -34,6 +34,9 @@ curves = [
     "P-384",
 ]
 signature_algorithms = [
+    "mldsa44",
+    "mldsa65",
+    "mldsa87",
     "ecdsa_secp256r1_sha256",
     "rsa_pss_rsae_sha256",
     "rsa_pkcs1_sha256",
