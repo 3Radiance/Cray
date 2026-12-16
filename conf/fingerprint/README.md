@@ -65,6 +65,46 @@ from the root profile but have their own UA/headers. Edge lives in `chrome/`
     # compares JA4/Akamai hashes with tools/wreq_expected.json; profiles
     # missing from that JSON are simply collected with --all
 
+### Live checker: `fingerprint_peet`
+
+`cargo run -p cray --bin fingerprint_peet` (source:
+`cray/src/bin/fingerprint_peet.rs`) goes beyond "profile builds": for each
+profile it generates a plain branch chain as TOML
+(`tcp -> tls -> http2`, unary GET), builds it through the engine, sends one
+request to `https://tls.peet.ws/api/all`, reads the JSON answer (the unary
+layer glues multi-frame bodies into one response) and compares the captured
+`tls.ja4` and `http2.akamai_fingerprint_hash` against the expected hashes.
+
+Expected hashes live in [`tools/wreq_expected.json`](../../tools/wreq_expected.json):
+95 entries (`family`, `test`, `emulation`, `ja4` list, `akamai_hash`), taken
+from wreq's own emulation test expectations. 44 profiles on disk are not in
+that file yet (newer Chrome/Edge, Safari 26.x, some Firefox/OkHttp) — with
+`--all` they are printed as `COLLECT` instead of checked, so you can harvest
+their hashes and append entries to the JSON by hand.
+
+Flags:
+
+- `--only chrome/v100` — substring filter on the profile path;
+- `--all` — every profile folder on disk, not just the JSON-covered ones;
+- `--delay-ms 1500` — pause between profiles (default 1000; tls.peet.ws
+  rate-limits bursts into TLS timeouts);
+- `--timeout-secs 30` — per-profile timeout (default 20);
+- `--http-connect 127.0.0.1:10811` — route tcp through an HTTP CONNECT proxy
+  (an `http-proxy` layer is inserted before `tls` in the generated chain);
+- `--dump-extensions` — also print the ClientHello extension list captured
+  by peet, handy when a JA4_c mismatch needs debugging;
+- `--fingerprint-root` / `--expected` — alternate profile tree / hashes file.
+
+Exit code is non-zero if any checked profile fails or errors. Note on
+priorities: peet and tls.browserleaks.com (where the expected hashes were
+captured) render the Akamai priority segment differently —
+`stream:exclusive:depends:weight` vs `stream:weight`. The checker accepts
+either rendering of the same wire string, so profiles with explicit
+PRIORITY frames (Firefox H2_2) still pass.
+
+Current status: all 95 JSON-covered profiles pass, and the remaining 44
+capture cleanly with `--all` (verified through a local CONNECT proxy).
+
 ## Conversion notes
 
 Fields that cannot be expressed in the cray schema are marked with `# NOTE:`
@@ -73,7 +113,8 @@ comments right in the files. There are few of them:
 - `TLS_AES_128_CCM_SHA256` / `TLS_AES_256_CCM_8_SHA256` (okhttp3_13) were
   dropped: btls BoringSSL does not support them.
 - `pre_shared_key` (PSK) is not expressible: it needs a client session cache,
-  which neither btls nor cray has yet (the option still shows up as a `# NOTE:`).
+  which neither btls nor cray has yet (the generator only prints a console
+  note about it; nothing is written into the profile).
 - `random_aes_hw_override` (firefox) is a fork-btls API with no equivalent
   here. (`aes_hw_override` itself is parsed but a no-op: newer BoringSSL
   removed `SSL_CTX_set_aes_hw_override`; see [tls.md](../../docs/eng/tls.md).)

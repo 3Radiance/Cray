@@ -28,4 +28,4 @@ header_table_size = 65536
 enable_push = true
 initial_window_size = 131072
 max_frame_size = 16384
-# NOTE: wreq: enable_push не задан (не шлётся); тут enable_push=true обязателен по схеме, но не включён в settings_order
+# NOTE: wreq: enable_push не задан (не шлётся); тут включён формально — не в settings_order

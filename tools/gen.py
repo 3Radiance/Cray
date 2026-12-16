@@ -734,7 +734,7 @@ def emit_firefox():
         h2 += [("headers_order", hdr_order), ("http_headers", list(vals.items()))]
         notes = []
         if hh["push"] is None:
-            notes.append("wreq: enable_push не задан (не шлётся); тут enable_push=true обязателен по схеме, но не включён в settings_order")
+            notes.append("wreq: enable_push не задан (не шлётся); тут включён формально — не в settings_order")
         write_profile("firefox", name, tls_pairs, h2, oses, notes)
 
 # ---------------------------------------------------------------- safari
