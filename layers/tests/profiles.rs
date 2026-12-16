@@ -250,12 +250,6 @@ fn tls_bad_values_are_named() {
         ),
         ("wrong type", "cipher_suites", "5", "cipher_suites"),
         (
-            "only tls1.3 suites",
-            "cipher_suites",
-            r#"["TLS_AES_128_GCM_SHA256"]"#,
-            "cipher_suites",
-        ),
-        (
             "typo in key",
             "cipher_suits",
             r#""TLS_AES_128_GCM_SHA256""#,

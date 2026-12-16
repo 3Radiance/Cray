@@ -4,7 +4,7 @@ use crate::profiles::{Http2Config, TlsConfig};
 use anyhow::Result;
 use btls::error::ErrorStack;
 use btls::ssl::{
-    AlpnError, Ssl, SslConnector, SslContext, SslContextBuilder, SslMethod, SslOptions,
+    AlpnError, Ssl, SslConnector, SslContext, SslContextBuilder, SslMethod, SslOptions, Tls13Cipher,
 };
 use btls_sys::SSL_add_application_settings;
 use foreign_types_shared::ForeignType;
@@ -33,11 +33,13 @@ pub fn tls_builder(profile_path: &str) -> Result<SslConnector> {
     set_record_size_limit(&mut builder, &tls);
     set_cert_compression(&mut builder, &tls)?;
     set_grease(&mut builder, &tls);
+    set_grease_sigalgs(&mut builder, &tls);
     set_aes_hw_override(&mut builder, &tls);
     set_permute_extensions(&mut builder, &tls);
     set_status_request(&mut builder, &tls);
     set_signed_certificate_timestamp(&mut builder, &tls);
     set_session_ticket(&mut builder, &tls);
+    set_psk_dhe_ke(&mut builder, &tls);
     set_delegated_credentials(&mut builder, &tls)?;
     set_extensions_order(&mut builder, &tls)?;
     set_trust_anchors(&mut builder, &tls)?;
@@ -86,7 +88,6 @@ fn probe(
 ) -> Result<()> {
     for item in items.unwrap_or_default() {
         let mut scratch = SslContext::builder(SslMethod::tls())?;
-        scratch.set_preserve_tls13_cipher_list(true);
         f(&mut scratch, item)
             .map_err(|e| anyhow::anyhow!("[TLS] {what}: invalid value '{item}': {e}"))?;
     }
@@ -94,30 +95,42 @@ fn probe(
 }
 
 pub fn set_cipher_suites(builder: &mut SslContextBuilder, tls: &TlsConfig) -> Result<()> {
-    const TLS13: [&str; 3] = [
-        "TLS_AES_128_GCM_SHA256",
-        "TLS_AES_256_GCM_SHA384",
-        "TLS_CHACHA20_POLY1305_SHA256",
+    const TLS13: [(&str, Tls13Cipher); 3] = [
+        ("TLS_AES_128_GCM_SHA256", Tls13Cipher::AES_128_GCM_SHA256),
+        ("TLS_AES_256_GCM_SHA384", Tls13Cipher::AES_256_GCM_SHA384),
+        (
+            "TLS_CHACHA20_POLY1305_SHA256",
+            Tls13Cipher::CHACHA20_POLY1305_SHA256,
+        ),
     ];
-    let tls12: Vec<String> = tls
-        .cipher_suites
+    let all: Vec<String> = tls.cipher_suites.clone().unwrap_or_default();
+    let tls12: Vec<String> = all
         .iter()
-        .flatten()
-        .filter(|c| !TLS13.contains(&c.as_str()))
+        .filter(|c| !TLS13.iter().any(|(name, _)| *name == c.as_str()))
         .cloned()
         .collect();
     probe("cipher_suites", Some(&tls12), |b, i| b.set_cipher_list(i))?;
-    builder.set_preserve_tls13_cipher_list(true);
 
-    let ciphers = tls
-        .cipher_suites
-        .as_ref()
-        .map(|v| v.join(":"))
-        .unwrap_or_default();
+    if !tls12.is_empty() {
+        builder.set_cipher_list(&tls12.join(":")).map_err(|e| {
+            anyhow::anyhow!("[TLS] cipher_suites: no usable cipher in the list: {e}")
+        })?;
+    }
 
-    builder
-        .set_cipher_list(&ciphers)
-        .map_err(|e| anyhow::anyhow!("[TLS] cipher_suites: no usable cipher in the list: {e}"))?;
+    let tls13: Vec<Tls13Cipher> = all
+        .iter()
+        .filter_map(|c| {
+            TLS13
+                .iter()
+                .find(|(name, _)| *name == c.as_str())
+                .map(|(_, v)| *v)
+        })
+        .collect();
+    if !tls13.is_empty() {
+        builder.set_tls13_ciphers(&tls13).map_err(|e| {
+            anyhow::anyhow!("[TLS] cipher_suites: failed to set TLS 1.3 ciphers: {e}")
+        })?;
+    }
 
     Ok(())
 }
@@ -146,6 +159,13 @@ pub fn set_key_shares(ssl: &mut Ssl, tls: &TlsConfig) -> Result<()> {
     Ok(())
 }
 
+pub fn set_ech_grease(ssl: &mut Ssl, tls: &TlsConfig) -> Result<()> {
+    if let Some(ech) = tls.enable_ech_grease {
+        ssl.set_enable_ech_grease(ech);
+    }
+    Ok(())
+}
+
 pub fn set_tls_versions(builder: &mut SslContextBuilder, tls: &TlsConfig) -> Result<()> {
     if let Some(v) = tls.parse_min_tls_version()? {
         builder
@@ -160,10 +180,15 @@ pub fn set_tls_versions(builder: &mut SslContextBuilder, tls: &TlsConfig) -> Res
     Ok(())
 }
 
-pub fn set_aes_hw_override(builder: &mut SslContextBuilder, tls: &TlsConfig) {
-    if let Some(v) = tls.aes_hw_override {
-        builder.set_aes_hw_override(v);
+pub fn set_grease_sigalgs(builder: &mut SslContextBuilder, tls: &TlsConfig) {
+    if let Some(v) = tls.grease_sigalgs_enabled {
+        builder.set_grease_sigalgs_enabled(v);
     }
+}
+
+pub fn set_aes_hw_override(_builder: &mut SslContextBuilder, _tls: &TlsConfig) {
+    // Newer BoringSSL (btls git) removed SSL_CTX_set_aes_hw_override; the
+    // profile field is retained for config compatibility but has no effect.
 }
 
 pub fn set_trust_anchors(builder: &mut SslContextBuilder, tls: &TlsConfig) -> Result<()> {
@@ -291,6 +316,12 @@ pub fn set_signed_certificate_timestamp(builder: &mut SslContextBuilder, tls: &T
         && *sct
     {
         builder.enable_signed_cert_timestamps();
+    }
+}
+
+pub fn set_psk_dhe_ke(builder: &mut SslContextBuilder, tls: &TlsConfig) {
+    if tls.psk_dhe_ke == Some(false) {
+        builder.set_options(SslOptions::NO_PSK_DHE_KE);
     }
 }
 

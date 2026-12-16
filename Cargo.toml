@@ -24,15 +24,16 @@ httparse = "1.8"
 bytes = "1.12.1"
 http = "1.5.0"
 http2 = { version = "0.5.2", features = ["unstable"] }
-btls = "0.5.6"
-btls-sys = "0.5.6"
-tokio-btls = "0.5"
+btls = { git = "https://github.com/0x676e67/btls", rev = "7c07fbab70c6e9cb6dcae08c4311d2a72119f9b1", package = "btls" }
+btls-sys = { git = "https://github.com/0x676e67/btls", rev = "7c07fbab70c6e9cb6dcae08c4311d2a72119f9b1", package = "btls-sys" }
+tokio-btls = { git = "https://github.com/0x676e67/btls", rev = "7c07fbab70c6e9cb6dcae08c4311d2a72119f9b1", package = "tokio-btls" }
 chromium-roots = "0.1.1"
 brotli = "9"
 flate2 = "1"
 zstd = "0.14"
 foreign-types-shared = "0.3"
 dashmap = "6.2.1"
+serde_json = "1"
 futures-util = { version = "0.3.34", features = ["sink", "std"] }
 tokio-tun = "0.23.0"
 smoltcp = "0.14.0"
