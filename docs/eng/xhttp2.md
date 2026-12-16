@@ -15,10 +15,10 @@ The layer has two modes, selected by the required `mode` parameter:
 
 ## Custom Session ID Header (`id`)
 
-The `xhttp2` layer **does not hardcode the header name** used for the Session ID. The header name is determined entirely by the HTTP/2 profile (`config`), where the special value `"id"` is assigned to the chosen header in `[http_headers]`:
+The `xhttp2` layer **does not hardcode the header name** used for the Session ID. The header name is determined entirely by the headers profile (`headers`) — the second config file that carries only HTTP headers and legs; the connection fingerprint (SETTINGS, priorities) lives separately in the `config` file (see [http2.md](http2.md)). In the headers profile, the special value `"id"` is assigned to the chosen header in `[http_headers]`:
 
 ```toml
-# conf/http2.toml
+# conf/xhttp2-headers.toml
 [http_headers]
 "x-session-id" = "id"          # Cray substitutes the generated Session ID here
 "user-agent"   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
@@ -28,20 +28,20 @@ The `xhttp2` layer **does not hardcode the header name** used for the Session ID
 ### How it works:
 - **The value `"id"`** acts as a placeholder for Cray.
 - **On client (`outbound`):** Before dispatching the `POST` and `GET` requests, the layer generates a random 32-hex character ID (`sid`) and replaces the value of this header with it.
-- **On server (`inbound`):** The server inspects the profile for the header mapped to `"id"` and retrieves the Session ID from incoming client requests to pair the `POST` and `GET` streams.
+- **On server (`inbound`):** The server inspects the headers profile for the header mapped to `"id"` and retrieves the Session ID from incoming client requests to pair the `POST` and `GET` streams.
 - **Header name can be arbitrary**, for example:
   - `"x-session-id" = "id"`
   - `"x-correlation-id" = "id"`
   - `"sec-ch-ua-session" = "id"`
-- **⚠️ Requirement:** Both client and server **must** specify a header with value `"id"` for the uplink leg (the layer's method) and for the downlink leg (`GET`). The header is looked up in the corresponding profile
+- **⚠️ Requirement:** Both client and server **must** specify a header with value `"id"` for the uplink leg (the layer's method) and for the downlink leg (`GET`). The header is looked up in the corresponding headers-profile
   section (`[uplink]`/`[downlink]`) and falls back to the common top-level
-  `headers_order`/`[http_headers]` set. If a leg has no header mapped to `"id"`, layer configuration fails with: `XHTTP2 needs a header with the value id (.../uplink|downlink)`.
+  `headers_order`/`[http_headers]` set in the same headers file. If a leg has no header mapped to `"id"`, layer configuration fails with: `XHTTP2 needs a header with the value id (.../uplink|downlink)`.
 
 ---
 
 ## Sequence Number Header (`seq`, PacketUp only)
 
-In `PacketUp` mode the profile must also map a header to the special value `"seq"` in the uplink leg. The client replaces it with the packet's sequence number (a decimal `u64`, starting at `0` and growing by one per `POST`); the server uses it to restore the order:
+In `PacketUp` mode the headers profile must also map a header to the special value `"seq"` in the uplink leg. The client replaces it with the packet's sequence number (a decimal `u64`, starting at `0` and growing by one per `POST`); the server uses it to restore the order:
 
 ```toml
 [uplink.http_headers]
@@ -51,7 +51,7 @@ In `PacketUp` mode the profile must also map a header to the special value `"seq
 
 - The header name is arbitrary, just like for `id`.
 - Only the uplink leg carries it; the `GET` has no sequence number.
-- Server: if the uplink leg has no `"seq"` header, the connection fails with `XH2 requires an seq header` (checked when a connection is accepted, not at startup). Client: nothing is checked, but without the header the server rejects every `POST`, so keep both profiles in sync.
+- Server: if the uplink leg has no `"seq"` header, the connection fails with `XH2 requires an seq header` (checked when a connection is accepted, not at startup). Client: nothing is checked, but without the header the server rejects every `POST`, so keep both headers profiles in sync.
 - A request with a missing or non-numeric `seq` is rejected like any other malformed request (see [Rejections](#rejections)).
 
 ---
@@ -67,7 +67,8 @@ type = "xhttp2"
 host = "example.com"
 path = "/split-tun"
 method = "POST"
-config = "conf/http2.toml"
+config = "conf/http2.toml"             # fingerprint: SETTINGS, priorities
+headers = "conf/xhttp2-headers.toml"   # headers + uplink/downlink legs
 mode = "StreamUp"   # or "PacketUp"
 
 # Server (inbound)
@@ -77,6 +78,7 @@ host = "example.com"
 path = "/split-tun"
 method = "POST"
 config = "conf/http2.toml"
+headers = "conf/xhttp2-headers.toml"
 mode = "StreamUp"   # or "PacketUp"
 ```
 
@@ -87,16 +89,21 @@ mode = "StreamUp"   # or "PacketUp"
 | `host` | string | Required. Expected host / `:authority`. On server, requests targeting other hosts are rejected with the profile's `reject_status` (404 by default). |
 | `path` | string | Required. Request `:path`. Requests with other paths receive `reject_status`. |
 | `method` | string | Required. HTTP method for uplink (`POST`, `PUT`, etc.). Downlink leg always uses `GET`. |
-| `config` | string | Required. Path to the HTTP/2 profile (needed by both sides to identify the Session ID header). |
+| `config` | string | Required. Path to the fingerprint profile (`Http2Config`: SETTINGS, priorities, pseudo-header order) — the same format the `http2` layer uses, built by the shared fingerprint builder. |
+| `headers` | string | Required. Path to the headers profile (`Xh2HeadersConfig`): request/response/reject headers plus the `[uplink]`/`[downlink]` legs. Both sides need it to identify the Session ID header. |
 | `mode` | string | Required. `StreamUp` or `PacketUp` (case-sensitive). Must be the same on client and server. A missing or unknown value fails layer configuration (`need mode` / `unknown mode <value>`). |
 
 ---
 
-## Profile: uplink and downlink, responses and rejections
+## Headers profile: uplink and downlink, responses and rejections
+
+Everything in this section lives in the **headers file** (`headers`), parsed by
+the `xhttp2`-specific `Xh2HeadersConfig`. The fingerprint file (`config`) has
+unchanged format and contains none of these tables (see [http2.md](http2.md)).
 
 Request headers can be defined separately for the uplink leg (`[uplink]` — any
 method except `GET`) and for the downlink leg (`[downlink]` — always `GET`). The
-old flat format still works: top-level `headers_order` and `[http_headers]`
+flat format still works: top-level `headers_order` and `[http_headers]`
 serve as a common fallback for both legs. Inside each leg the same
 `headers_order`/`http_headers` apply, and partially defined legs take the
 missing part from the top level (`[uplink]` also has the `[post]`/`[put]`
@@ -137,14 +144,14 @@ headers_order = ["x-session-id", "user-agent"]
 Requests that do not match the path, host or method, or that carry a missing or
 malformed Session ID, are rejected:
 
-- `reject_status` — the rejection code, any value 100–999 (`404` by default); 
-  an invalid code fails profile loading.
+- `reject_status` — the rejection code, any valid HTTP status (`404` by default);
+  an invalid code fails headers-profile loading.
 - `[reject]` — reject headers in the same format; without the table the
   rejection stays bare (status only).
 - `body_path` inside `[reject]` — path to a file (usually HTML) served entirely
-  as the rejection body. The file is read once when the profile is loaded; a
-  missing file is a configuration error. With a body set and no explicit
-  `content-type`, `text/html` is used.
+  as the rejection body. The file is read once when the headers profile is
+  loaded; a missing file is a configuration error. With a body set and no
+  explicit `content-type`, `text/html` is used.
 
 ```toml
 reject_status = 505
@@ -172,7 +179,7 @@ content-type = "text/html; charset=utf-8"
 ```
 
 `reject_status`, `[reject]` and `[response]` also work in the plain `http2`
-layer (a single common set, no uplink/downlink split; see
+layer's headers file (a single common set, no uplink/downlink split; see
 [http2.md](http2.md)).
 
 ---
@@ -215,7 +222,7 @@ Client (Outbound)                                           Server (Inbound)
 - Every write is cut into pieces of at most 16 KiB. Each piece is its own `POST` with its own `seq` and a closed request body (`END_STREAM`). Concurrency is bounded by HTTP/2 `max_concurrent_streams`: before the next `POST` the client waits for a free stream slot.
 - The server keeps one session per `sid` in a process-wide table, so the `POST`s and the `GET` of one session may arrive on different HTTP/2 connections (this is what happens behind a reverse proxy that opens a connection per request).
 - A background GC sweeps the session table every 15 seconds and removes sessions whose last activity is older than 30 seconds; sessions with an attached `GET` are never removed while the `GET` lives. In `StreamUp` the pairing table is swept the same way: a half without its pair is dropped after the timeout, a delivered pair at once.
-- Packets go through a per-session reorder buffer: a packet with the expected `seq` is delivered at once together with every consecutive packet already buffered; a packet from the future is buffered until the gap is filled.
+- Packets go through a per-session reorder buffer, bounded at 100 pending packets by default: a packet with the expected `seq` is delivered at once together with every consecutive packet already buffered; a packet from the future is buffered until the gap is filled, and past the cap it is rejected (`Full`) and the session is dropped. The session table itself has no count limit by design — the background GC above is what bounds it.
 - The server answers a `POST` with an empty `200` only after its packet has been accepted by the reorder buffer.
 - End of stream: the client sends a `POST` with an empty body and the next `seq` (FIN). After all earlier data is delivered, the server closes the session and the read side sees EOF.
 - Errors: a missing `seq`, or a body larger than 16 KiB, is rejected with `reject_status`. A duplicate or already delivered `seq` is acknowledged with `200` and dropped, so client retries are safe (idempotent).
@@ -232,9 +239,10 @@ len=..`), so a lost packet is visible in the logs.
   a transport error, or a 3 s ACK timeout.
 - A response with `reject_status` means the backend itself rejected the packet
   (bad `sid`/`seq`/body) and is **not** retried.
-- Profile knobs (client side, top level):
+- Headers-profile knobs (client side, top level of the headers file; they are
+  not part of the fingerprint):
   ```toml
-  reject_status = 418      # default 404; must match the server profile
+  reject_status = 418      # default 404; must match the server's headers profile
   retries = 5              # default 3, total attempts = retries + 1
   retry_timeout_ms = 300   # default 200; pause before retry N is timeout_ms * N (linear backoff)
   ```
@@ -256,5 +264,5 @@ An intermediary can break each leg in its own way. Notes from running `xhttp2` b
   - or use a path without a cacheable extension.
 
   Check: `curl -s -o /dev/null -D - --http2 -H "x-session-id: $(openssl rand -hex 16)" https://host/path | grep -iE 'cf-cache-status|age'` — the status must not be `HIT`.
-- **Buffered download.** Recommended headers for the downlink response: `content-type: text/event-stream` and `x-accel-buffering: no` (see `conf/xhttp2.toml`). In nginx also set `proxy_buffering off;` and `proxy_request_buffering off;`.
-- **Masquerade in front of the layer.** A proxy may serve a decoy page to requests without a session; just make sure the decoy is not cacheable (see above) and that the session header name used by the proxy matches the one in the profile for **both** legs.
+- **Buffered download.** Recommended headers for the downlink response: `content-type: text/event-stream` and `x-accel-buffering: no` (see `conf/xhttp2-headers.toml`). In nginx also set `proxy_buffering off;` and `proxy_request_buffering off;`.
+- **Masquerade in front of the layer.** A proxy may serve a decoy page to requests without a session; just make sure the decoy is not cacheable (see above) and that the session header name used by the proxy matches the one in the headers profile for **both** legs.

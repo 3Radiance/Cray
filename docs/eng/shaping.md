@@ -1,6 +1,6 @@
-# Traffic Shaping Layers: `jitter` and `fragment` and `pad`
+# Traffic Shaping Layers: `jitter`, `fragment` and `pad`
 
-Both layers are plain wrappers. They take any stream and return a stream: no
+All three layers are plain wrappers. They take any stream and return a stream: no
 sockets, no profile files, and no knowledge of the transport or the protocol
 below and above them. They work on inbound and outbound, in
 `inbound.layers` or in `outbound.layers`, anywhere between the source layer
@@ -33,7 +33,7 @@ type = "vless"
 uuid = "11111111-1111-4111-8111-111111111111"
 ```
 
-Both layers work in **stages** (`stages`): each stage covers its own prefix of
+All three layers work in **stages** (`stages`): each stage covers its own prefix of
 the connection, and the final stage without `bytes` covers all remaining
 traffic. `bytes` is the total number of bytes already written through the
 layer at which it advances to the next stage.
@@ -65,8 +65,9 @@ Each stage is a `{ bytes, delay }` pair:
 | `"10-20"` | random delay for every write, from 10 ms to 20 ms inclusive |
 | `"0"` | no delay |
 
-`min` must not exceed `max`. If `stages` is omitted, the delay is `"0"` for the
-whole connection.
+`min` must not exceed `max`. `stages` is required and must not be empty: a
+missing or empty list fails the layer build. To disable the delay, set
+`delay = "0"` explicitly.
 
 How it behaves:
 
@@ -112,7 +113,8 @@ Each stage is a `{ bytes, size }` pair:
 | `"500-1000"` | each piece is random in `[500, 1000)`, sampled for every piece; `min` must be above 0 |
 | `"50%"` | each piece is the given percentage of the write (1 to 100) |
 
-If `stages` is omitted, the size is `"1400"` for the whole connection.
+`stages` is required and must not be empty (there is no default size):
+a missing or empty list fails the layer build.
 
 How it behaves:
 
@@ -193,13 +195,13 @@ stages = [
 ]
 ```
 
-Each stage is in exactly one mode: `size` always inflates to S (fixed, range,
-or percent overhead on top of arrival), `upto` only pads up to the cap (`"0"`
-disables padding: the frame is just the 4-byte header plus payload). `stages`
-count the payload that arrived from above (what `write()` accepted), not the
-frame size; `jitter` and `fragment` below `pad` count what they receive, that
-is the frames. One side may pad while the other sends bare: put `upto = "0"` on
-the quiet direction.
+Each stage is in exactly one mode: `size` always inflates the frame to S
+(fixed, range, or percent overhead on top of arrival), `upto` only pads up to
+the cap (`"0"` disables padding: the frame is just the 4-byte header plus
+payload). `stages` count the payload that arrived from above (what `write()`
+accepted), not the frame size; `jitter` and `fragment` below `pad` count what
+they receive, that is the frames. One side may pad while the other sends bare:
+put `upto = "0"` on the side that should stay bare.
 
 Placement matters: `tcp → tls → pad` hides padding inside the encryption
 (recommended). `tcp → pad → tls` also works, but exposes the framing to DPI.
@@ -231,5 +233,5 @@ RUST_LOG=info,JITTER=trace,FRAG=trace,PAD=trace ./cray --config client.toml
 - `pad` on one side only gives garbage at the first header: the length limits
   fail or the reader above sees broken data and the connection is closed.
   Check that `pad` is present on both ends.
-- Using both layers on every connection costs throughput and adds latency.
+- Using these layers on every connection costs throughput and adds latency.
   Measure before you enable them for bulk traffic.

@@ -13,7 +13,7 @@ connection's SNI: a list of `domain -> certificate` pairs lives in `certs`, and
 ## Where the settings live
 
 The TLS fingerprint is a **separate profile file** that the `tls` layer points
-to with `tls_path`. The profile contains only top-level keys (there is no
+to with `config`. The profile contains only top-level keys (there is no
 `[tls]` header). The layer itself carries the connection parameters:
 
 ```toml
@@ -21,8 +21,8 @@ to with `tls_path`. The profile contains only top-level keys (there is no
 [[outbound.layers]]
 type = "tls"
 sni = "example.com"
-tls_path = "./tls.toml"        # the profile described in this document
-http2_path = "./http2.toml"    # read only when alps = true
+config = "./tls.toml"        # the profile described in this document
+http2 = "./http2.toml"         # read only when alps = true
 ```
 
 ```toml
@@ -40,7 +40,7 @@ certs = [
     { sni = "down.example.com", cert = "/path/to/down.pem", key = "/path/to/down.key" },
 ]
 default = "up.example.com"     # for a miss or an absent SNI
-alpn = ["h2"]                  # on inbound ALPN comes from the layer, tls_path is ignored
+alpn = ["h2"]                  # on inbound ALPN comes from the layer, config is ignored
 ```
 
 Layer fields:
@@ -48,9 +48,9 @@ Layer fields:
 | Field | outbound | inbound |
 |---|---|---|
 | `sni` | required: the name sent in the ClientHello and checked against the certificate | not used |
-| `tls_path` | required: the fingerprint profile | ignored (a warning is logged) |
+| `config` | required: the fingerprint profile | ignored (a warning is logged) |
 | `alpn` | not used | ALPN protocols to accept, e.g. `["h2"]` |
-| `http2_path` | required, but the file is read only when `alps = true`; otherwise any placeholder string works | not used |
+| `http2` | required only when the profile sets `alps = true`; otherwise unused | not used |
 | `certs`, `default` | not used | required: a list of `{ sni, cert, key }` entries and, among them, the `sni` served when SNI is missing or does not match |
 | `timeout` | seconds (`timeout = 6`) or preset name (`timeout = "tls"`); default 6 | same; default 6 |
 
@@ -59,10 +59,11 @@ How the files are handled:
 - Relative paths are resolved against the process working directory, not
   against the config file.
 - Profiles are loaded and validated at startup (the `tls` layer reads its
-  `tls_path`, and `http2_path` when the profile enables `alps`), and cached
+  `config`, and `http2` when the profile enables `alps`), and cached
   by path. Edits need a restart.
-- Keys that are not part of the profile are ignored silently, so a misspelled
-  key simply has no effect.
+- Keys that are not part of the profile are an error: loading fails at startup
+  and the message names the offending key, so check the spelling against this
+  document.
 - A missing required layer field is reported at startup, before listening.
 
 TOML has no `null`. To leave an optional field unset, **omit the key**.
@@ -98,8 +99,8 @@ h2 = 4
 [[outbound.layers]]
 type = "tls"
 sni = "example.com"
-tls_path = "./tls.toml"
-http2_path = "./http2.toml"
+config = "./tls.toml"
+http2 = "./http2.toml"
 timeout = "tls"
 ```
 
@@ -115,8 +116,8 @@ Outbound (`outbound.layers`):
 
 ```
 tcp socket ──▶ tls layer ──▶ next layer (http2, protocol, ...)
-                 1. take the SslConnector for `tls_path` (built once per profile file, cached)
-                 2. set SNI from the layer, attach ALPS payload if alps = true (reads http2_path)
+                 1. take the SslConnector for `config` (built once per profile file, cached)
+                 2. set SNI from the layer, attach ALPS payload if alps = true (reads http2)
                  3. handshake with the profile, 6 second timeout by default (see "Timeouts")
                  4. verify the server certificate, return the encrypted stream
 ```
@@ -452,7 +453,7 @@ Unknown names are a hard error, not a silent skip.
   `h2`, encoded from the same `settings` and `settings_order` that drive the
   real HTTP/2 SETTINGS frame (see [http2.md](http2.md)). Browsers use that
   exact encoding, so there is no separate ALPS config. The HTTP/2 profile is
-  read from the file named by `http2_path` on the TLS layer. If `settings` or
+  read from the file named by `http2` on the TLS layer. If `settings` or
   `settings_order` is missing, the payload is empty.
 - **`alps_use_new_codepoint`**: which ALPS extension codepoint to use: `true` —
   the new one (`17513`, standard in modern browsers), `false` — the old
@@ -507,8 +508,8 @@ itself is not produced yet. ECH lookup over DoH is planned.
 
 - `cipher_suites`, `curves` and `signature_algorithms` must be set. An omitted
   list becomes an empty list, and BoringSSL rejects it.
-- `http2_path` must be present on the outbound `tls` layer even when `alps` is
-  `false`. It is only read when `alps = true`, so a placeholder is fine then.
+- `http2` is required on the outbound `tls` layer only when the profile sets
+  `alps = true`; otherwise it may be omitted.
 - `extensions_order` must list **every** active extension, or positions are
   undefined. When in doubt, capture a real browser Hello (for example with
   `tls.peet.ws` or Wireshark) and mirror it.
@@ -518,8 +519,8 @@ itself is not produced yet. ECH lookup over DoH is planned.
   layer; otherwise the HTTP/2 handshake fails.
 - Inbound acceptor contexts are cached by `cert`, `key` and the `alpn` list; per connection the
   context matching the ClientHello SNI is switched in.
-- Unknown keys in a profile are ignored without any warning. If a setting seems
-  to have no effect, check the spelling of the key first.
+- Unknown keys in a profile are rejected at startup with an error naming the
+  key. If loading fails, check the spelling of the key first.
 - The server certificate must be trusted by the Chromium root store and match
   `sni`.
 - One profile applies per config file. To present a different fingerprint,

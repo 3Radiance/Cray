@@ -9,7 +9,8 @@ SETTINGS, headers) are ported from
 [wreq-util](https://github.com/0x676e67/wreq-util) (`src/emulate/profile`),
 where they were matched against live browsers — but beyond that these are
 standalone TOML profiles in cray's own format
-(`layers/src/profiles/{tls.rs,http2.rs}` → TlsConfig / Http2Config). The cray
+(`layers/src/profiles/{tls.rs,http2.rs,headers.rs}` → TlsConfig /
+Http2Config / headers profiles). The cray
 settings format is deliberately custom and flexible: any profile field can be
 edited by hand without deferring to wreq. The profiles themselves exist for
 convenience — they are presets and starting points, not a hard dependency:
@@ -28,7 +29,14 @@ however you like.
 
     conf/fingerprint/<browser>/<profile>/
         tls.toml     → TLS part (TlsConfig)
-        http2.toml   → HTTP/2 part (Http2Config), including headers_order/[http_headers]
+        http2.toml   → HTTP/2 connection fingerprint only (Http2Config:
+                        SETTINGS, priorities, pseudo-header order)
+        headers.toml → HTTP headers (headers_order/[http_headers])
+
+Layers take the two files separately: `config` points at the fingerprint
+(`http2.toml`), `headers` at the headers file. The plain `http2` layer
+parses headers as flat (`HttpHeadersConfig`); `xhttp2` additionally
+understands per-leg `[uplink]`/`[downlink]` sections (`Xh2HeadersConfig`).
 
 Folder names = module ids in wreq-util
 (`chrome.rs`, `firefox.rs`, `safari.rs`, `opera.rs`, `okhttp.rs`).

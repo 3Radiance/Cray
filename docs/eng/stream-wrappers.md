@@ -1,7 +1,11 @@
 # Stream Wrappers: implementing `AsyncRead` / `AsyncWrite`
 
 Wrappers transform streams by implementing `AsyncRead` and/or `AsyncWrite` on
-a struct that holds the inner stream. All of them live in
+a struct that holds the inner stream. This page covers the **stream** world
+only; the datagram analogue (`AsyncDatagramRead` / write traits,
+`BoxedDatagram`, `DatagramDuplex`) lives in `core/src/api.rs` /
+`core/src/dgram.rs`, and no built-in layer uses `WRAP_DGRAM` yet — `udp` is
+just a source/listener. All stream wrappers live in
 [`layers/src/wrappers/`](../../layers/src/wrappers/): `jitter`, `fragment`,
 `pad` (write shaping), `auth` (framed verification). The pattern is
 consistent across all wrappers, so this page walks through it with real code.
@@ -266,8 +270,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PadStream<S> {
 }
 ```
 
-Note that `poll_write` reports `n` — the length of the **original**, unframed
-buffer — because frame bytes live in `wbuf`, not in `buf`.
+Note that `poll_write` reports the `n` returned by `make_frame` — the payload
+bytes *taken from* the caller's buffer (smaller than `buf.len()` when a frame
+cap truncates) — because the framed bytes live in `wbuf`, not in `buf`.
 
 ## Example: stateful reads (from `pad.rs`)
 

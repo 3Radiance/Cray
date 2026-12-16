@@ -8,7 +8,8 @@
 заголовки) перенесены из [wreq-util](https://github.com/0x676e67/wreq-util)
 (`src/emulate/profile`) — там они свёрстаны по живым браузерам — но дальше
 это самостоятельные TOML-профили в собственном формате cray
-(`layers/src/profiles/{tls.rs,http2.rs}` → TlsConfig / Http2Config).
+(`layers/src/profiles/{tls.rs,http2.rs,headers.rs}` → TlsConfig /
+Http2Config / headers-профили).
 Формат настроек cray сознательно кастомный и гибкий: любое поле профиля
 можно менять руками, не оглядываясь на wreq. Сами профили нужны для
 удобства — это пресеты-стартовые точки, а не жёсткая зависимость: если нужен
@@ -26,7 +27,15 @@
 
     conf/fingerprint/<browser>/<profile>/
         tls.toml     → TLS-часть (TlsConfig)
-        http2.toml   → HTTP/2-часть (Http2Config), включая headers_order/[http_headers]
+        http2.toml   → только фингерпринт соединения HTTP/2 (Http2Config:
+                        SETTINGS, приоритеты, порядок псевдозаголовков)
+        headers.toml → HTTP-заголовки (headers_order/[http_headers])
+
+Слои берут два файла отдельно: `config` указывает на фингерпринт
+(`http2.toml`), `headers` — на файл заголовков. Обычный слой `http2`
+парсит заголовки как плоский набор (`HttpHeadersConfig`); `xhttp2`
+дополнительно понимает посекционные `[uplink]`/`[downlink]`
+(`Xh2HeadersConfig`).
 
 Имена папок = идентификаторы модов в wreq-util
 (`chrome.rs`, `firefox.rs`, `safari.rs`, `opera.rs`, `okhttp.rs`).

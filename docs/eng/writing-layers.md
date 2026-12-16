@@ -23,13 +23,16 @@ Every layer implements the `Layer` trait in `core/src/api.rs`:
 | `default_timeout()` | Timeout for `call()` when the config is silent | `None` |
 | `call()` | The main logic: consume `Input`, return `Output` | required |
 
-`Input` is either `Input::None` (nothing yet — this is what a source layer
-receives) or `Input::Stream(BoxedStream)`. `Output` is one of `Stream` (one
-stream to hand to the next layer), `Streams` (a connection acceptor — each
-accepted stream starts a new run of the rest of the chain), `Done` (terminal
-layer finished), `Consumed`, or `Skip(Input)` (pass the received input to the
-next layer untouched — used by `INIT` layers, see below; both the engine and
-the dialer forward it as-is).
+`Input` is one of `Input::None` (nothing yet — this is what a source layer
+receives), `Input::Stream(BoxedStream)`, or `Input::Datagram(BoxedDatagram)`
+(one datagram packet; `input.stream()?` / `input.datagram()?` unwrap the
+matching variant and error clearly on a mismatch). `Output` mirrors that:
+`Stream` / `Datagram` (one item to hand to the next layer), `Streams` /
+`Datagrams` (a connection acceptor — each accepted stream/datagram session
+starts a new run of the rest of the chain), `Done` (terminal layer finished),
+`Consumed`, or `Skip(Input)` (pass the received input to the next layer
+untouched — used by `INIT` layers, see below; the engine, the dialer and
+branch `apply()` forward it as-is).
 
 Sessions stay stateless from the engine's point of view: layers that need
 shared state (session tables, counters) own it internally.
@@ -45,7 +48,8 @@ Every layer consists of **three parts**:
 | **`build()` function** | Factory that parses config and constructs the layer |
 
 All real layers live in `layers/src`, grouped by kind:
-`transport/`, `proxy/`, `protocol/`, `wrappers/`, plus `tcp.rs`, `unix.rs`.
+`transport/`, `proxy/`, `protocol/`, `wrappers/`, plus `tcp.rs`, `unix.rs`,
+`udp.rs`, `tun.rs`, `dispatch.rs`, `router.rs` at the crate root.
 
 ## Step-by-step: the `fragment` layer
 
@@ -194,8 +198,11 @@ Layer names are lowercase, hyphen-separated.
 ## Understanding `Ports`
 
 `ports()` tells the engine what your layer does. A `Ports` value is a
-`(takes, gives)` pair over `Port::{Nothing, Stream, Streams, Done}`. Choose
-the right constant:
+`(takes, gives)` pair over
+`Port::{Nothing, Stream, Streams, Datagram, Datagrams, Done, Any}`. There are
+two item worlds — streams and datagrams — with the same roles mirrored
+(`_DGRAM` suffix), plus cross-world single-item bridges (`DGRAM_STREAM`,
+`STREAM_DGRAM`, ...). Choose the right constant:
 
 | Constant | Takes | Gives | Use Case |
 |----------|-------|-------|----------|
@@ -205,10 +212,14 @@ the right constant:
 | `Ports::ACCEPT` | `Stream` | `Streams` | Multiplexing: accepts requests on the stream and exposes them as separate streams |
 | `Ports::TERMINAL` | `Stream` | `Done` | Protocol handler — consumes the stream |
 | `Ports::INIT` | `Nothing` | `Nothing` | Setup-only layer: takes no stream, gives no stream — runs once per connection (e.g. to put values into `Cx`), then passes the input through with `Output::Skip` |
+| `Ports::SOURCE_DGRAM` / `LISTENER_DGRAM` | `Nothing` | `Datagram` / `Datagrams` | Datagram source / listener (`udp`) |
+| `Ports::WRAP_DGRAM` / `ACCEPT_DGRAM` / `TERMINAL_DGRAM` | `Datagram` | `Datagram` / `Datagrams` / `Done` | Datagram transform / multiplex / protocol (no built-in layers use these yet) |
+| bridges (`DGRAM_STREAM`, `STREAM_DGRAM`, `DGRAM_STREAMS`, `STREAM_DGRAMS`) | one single item of the other world | one single item (or acceptor) | Cross-world single links — the link validator accepts `Stream -> Datagram` and `Datagram -> Stream` |
+| `*_ANY` (`SOURCE_ANY`, `WRAP_ANY`, `TERMINAL_ANY`, `ANY_STREAM`, ...) | `Any` | `Any` / `Done` | Declared for future cross-world layers, but **not wired into validation yet**: link/terminal checks do not treat `Any` as a wildcard, so do not use these constants in a chain today |
 
 Real layers:
 
-- `tcp` / `unix` are `SOURCE` outbound and `LISTENER` inbound;
+- `tcp` / `unix` are `SOURCE` outbound and `LISTENER` inbound; `udp` is their datagram twin (`SOURCE_DGRAM` / `LISTENER_DGRAM`); `tun` is a stream `SOURCE` (inbound only);
 - `tls` is `WRAP` — takes a stream, gives a (de)crypted stream, both ways;
 - `http-proxy` is `WRAP` — CONNECT through the previous stream, both ways;
 - `http2` / `xhttp2` are `WRAP` outbound (one request → one virtual stream)
@@ -216,16 +227,26 @@ Real layers:
   stream);
 - `vless` and `pipe` are `TERMINAL`.
 
-Chain rules the engine enforces at startup:
+Chain classification and rules the engine enforces at startup
+(`core/src/engine.rs`, `core/src/chain.rs`):
 
-- the first layer must take `Nothing`;
-- every neighboring pair must link up (`Stream`/`Streams` → `Stream`);
-- the last inbound layer must still feed a stream — anything that gives
-  `Done` in the middle of a list is an error;
-- protocol layers (`gives = Done`) must be contiguous at the end of the list,
-  and exactly one of them is the terminal;
-- every outbound layer must give a single stream, so it can be used for
+- **Full** (both sides): ignoring `INIT` layers, the first layer on each side
+  must take `Nothing`; neighbors must link up (`feeds`: `Stream`/`Datagram`
+  feed a single-stream/datagram taker — cross-world single links included —
+  `Streams` → `Stream`, `Datagrams` → `Datagram`); protocol layers
+  (`gives = Done`) must be contiguous at the end, exactly one becomes the
+  terminal and the rest run as stages above it; every outbound transport
+  layer must give a single `Stream`/`Datagram` so the side can be used for
   dialing.
+- **Leg** (one side with a protocol suffix): like a full side, but it may
+  also start from a layer that takes a `Stream`/`Datagram`, because something
+  else drives it (an inbound leg may own a listener/accept loop — the driver
+  accepts per connection and runs the terminal).
+- **Branch** (one side, no protocols): any `gives = Done` fails the build,
+  and every layer must give a single `Stream`/`Datagram` — no `Streams`/
+  `Datagrams` givers, hence no listener/accept loop of its own. Links use
+  `feeds_branch` (single-item links only, cross-world allowed), and the
+  first layer may take `Nothing`, `Stream` or `Datagram`.
 - `INIT` layers are transparent to link validation: they are skipped when
   checking the first layer, neighbor links and the last stream giver, so they
   may appear anywhere in the list (including first). Their
@@ -240,6 +261,15 @@ stores a value by its type, `cx.get::<T>()` reads it back. Values must be
 `Send + Sync`; there is no fixed schema, any type works, and the engine
 checks at startup that every `requires()` is satisfied by some earlier
 `provides()` in the chain.
+
+There is also a **named** key space for cases where one type needs several
+independent values (e.g. two different `Dialer`-like handles, or the same
+config type under different layer names): `Key::named::<T>("my-name")` keys
+by `(TypeId, name)`, stored/read with `cx.put_named("my-name", v)` /
+`cx.get_named::<T>("my-name")`. Named and typed keys never collide, and
+`requires()` checks them the same way. Prefer typed keys for the well-known
+singletons (`ConnectRequest`, `Dialer`); use named keys for your own
+multi-instance values.
 
 **Example**: a handshake layer produces session keys, a crypto layer
 consumes them:
@@ -310,14 +340,20 @@ Two types live in the context out of the box, both defined in
   `Dialer` for the terminal layer and for intermediate stages itself, no
   layer needs to declare it in `provides()`. `Dialer::dial_to(cx, target)`
   dials the target through the wrapped outbound chain and puts its
-  `ConnectRequest` into the stage's copy of the context.
+  `ConnectRequest` into the stage's copy of the context. The datagram twin is
+  `Dialer::dial_to_datagram(cx, target)` (backs onto `DgramStage`/`DgramOnce`
+  dialers); calling the wrong-world dialer is a runtime error, not a silent
+  fallback.
 
 ## Side-Specific Behavior
 
-`build()` receives a `BuildCx { side: Side }` — `Side::Inbound` or
-`Side::Outbound`. Storing `side` in your struct is not required in general
-(`pipe`, for example, does not keep it); store it if your layer behaves
-differently inbound and outbound.
+`build()` receives a `BuildCx { side: Side, chains }` — `Side::Inbound` or
+`Side::Outbound`, plus `chains`: the map of tag → engine slot for every tagged
+chain. Slots are pre-registered before `main` is built, so layers like
+`dispatch`/`router` can resolve a tagged engine at build time
+(`bcx.chains.get(&tag.to_lowercase())`) and clone the slot. Storing `side` in
+your struct is not required in general (`pipe`, for example, does not keep
+it); store it if your layer behaves differently inbound and outbound.
 
 Layer structs that do store it branch in `ports()`, `requires()` and
 `call()`:
@@ -383,9 +419,9 @@ Use tagged logging for consistent output:
 ```rust
 use cray_core::log_tag;
 
-log_tag!(debug, "HTTP", "CONNECT {}:{}", cr.addr, cr.port);
+log_tag!(debug, "HTTP-PROXY", "CONNECT {}:{}", cr.addr, cr.port);
 log_tag!(trace, "JITTER", "write {n}");
-log_tag!(warn, "INB", "accept failed: {}", e);
+log_tag!(warn, "TCP", "accept failed: {}", e);
 ```
 
 The tag goes both into the `tracing` target and as a `[TAG]` prefix into the
@@ -400,14 +436,15 @@ Tags in use across the codebase:
 
 | Tag | Who logs under it |
 |-----|-------------------|
-| `CHAIN` | `core` — engine, chain building, dialer |
-| `INB` | inbound listeners (`tcp`, `unix`) |
-| `HTTP` | `http-proxy` |
+| `MAIN` | the `cray` binary (startup) |
+| `CHAIN` / `BRANCH` / `DIALER` | `core`: engine and chain building / branch `apply()` / dialer |
+| `TCP` / `UNIX` / `UDP` / `UOL` / `TUN` | `tcp`, `unix`, `udp` layer; `UOL` is the core UDP listener internals; `tun` |
+| `HTTP-PROXY` | `http-proxy` |
 | `TLS` / `CERT` | `tls`, TLS builder and certificates |
-| `H2` | `http2` |
-| `XH2` | `xhttp2` |
-| `VLESS` | `vless` |
-| `JITTER` / `FRAG` / `PAD` | `jitter`, `fragment`, `pad` |
+| `H2` / `XH2` | `http2` / `xhttp2` |
+| `VLESS` / `PIPE` | `vless` / `pipe` |
+| `ROUTER` / `DISPATCH` | `router` / `dispatch` |
+| `JITTER` / `FRAG` / `PAD` / `AUTH` | `jitter`, `fragment`, `pad`, `auth` |
 
 ## How to test a layer
 
@@ -427,7 +464,7 @@ pattern for wrapper layers is [`layers/tests/pad.rs`](../../layers/tests/pad.rs)
        cray_layers::register(&mut reg);
        let f = reg.get("pad").expect("pad registered");
        let params: toml::Table = format!("stages = [{stages}]").parse().unwrap();
-       f(&params, &BuildCx { side })
+       f(&params, &BuildCx { side, chains: Default::default() })
    }
    ```
 

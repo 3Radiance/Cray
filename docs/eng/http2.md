@@ -1,16 +1,26 @@
 # HTTP/2 Fingerprint Customization 
 
 HTTP/2 fingerprinting (the Akamai-style hash over SETTINGS, window sizes,
-priorities and header order) is fully configurable through an HTTP/2 profile file
-that the `http2` layer points to with `config`. The outbound `http2` layer shapes everything the
+priorities and header order) is split across two files:
+
+- the **fingerprint** (`config`): SETTINGS, priorities, pseudo-header order —
+  everything about the connection itself;
+- the **headers** (`headers`): request headers, response/reject tables and
+  `reject_status` — everything HTTP-level.
+
+Both layers (`http2` and `xhttp2`) share the one fingerprint builder
+(`layers/src/fingerprint/http2/`); each layer parses the headers file its
+own way through the `HeaderProfile` trait (`layers/src/profiles/headers.rs`):
+`http2` reads a flat file, `xhttp2` additionally understands
+`[uplink]`/`[downlink]` legs. The outbound `http2` layer shapes everything the
 network can see: the connection preface, the SETTINGS frame, stream
 priorities, pseudo-header order and header order
 (`layers/src/fingerprint/http2/`).
 
 Unlike a forwarding proxy, Cray **originates** the HTTP/2 request itself.
 There are no incoming browser headers to pass through: the request is built
-from the layer parameters (`method`, `host`, `path`) and the header
-configuration in the profile.
+from the layer parameters (`method`, `host`, `path`) and the headers file
+(`headers`, optional for `http2` — see below).
 
 ## How the layer works
 
@@ -43,10 +53,24 @@ written go out as DATA frames in the request body (outbound) or the response bod
 (`WINDOW_UPDATE`) is handled inside the layer. Closing the write side sends an
 empty DATA frame with `END_STREAM`.
 
-Both sides use the profile: outbound shapes the wire fingerprint, inbound only
-uses the response sections — `reject_status` and the `[response]`/`[reject]`
-tables. Technical server settings are fixed (128 concurrent streams, 1 MiB stream window, 4 MiB connection
+Outbound uses both files (`config` shapes the wire fingerprint, `headers` the
+request). Inbound ignores `config` and only uses the headers file —
+`reject_status` and the `[response]`/`[reject]` tables. Technical server
+settings are fixed (128 concurrent streams, 1 MiB stream window, 4 MiB connection
 window).
+
+The outbound `mode` selects how the virtual stream maps onto HTTP/2:
+
+- `tunnel` — one request for the whole connection; the request body is the
+  upload direction, the response body the download direction. Headers do not
+  end the stream.
+- `unary` (outbound only) — one write = one request: each `poll_send` builds a
+  fresh request with the headers from `headers`, sends the whole buffer as the
+  body with `END_STREAM`, and queues the response future. Each read returns the
+  first queued response (FIFO): a non-2xx status or an empty body is a read
+  error. This fits request/response protocols such as DNS-over-HTTPS, where the
+  transport must not know anything about messages. Inbound only supports
+  `tunnel`.
 
 ## Layer parameters
 
@@ -56,7 +80,9 @@ type = "http2"
 path = "/tun"
 host = "example.com"
 method = "POST"
-config = "./http2.toml"
+mode = "tunnel"          # or "unary" (outbound only)
+config = "./http2.toml"  # fingerprint: SETTINGS, priorities, pseudo-headers
+headers = "./http-headers.toml"  # optional: request/response/reject headers
 ```
 
 | Field | outbound | inbound |
@@ -64,22 +90,27 @@ config = "./http2.toml"
 | `path` | required: request `:path` | required: requests must match, others get `reject_status` |
 | `method` | required: `POST` or `PUT` | required: requests must match, others get `reject_status` |
 | `host` | required: request `:authority` | required: requests must match, others get `reject_status` |
-| `config` | required: path to the HTTP/2 profile | optional: for `reject_status`, `[response]` and `[reject]` |
+| `config` | required: path to the fingerprint profile (`Http2Config`) | ignored (accepted for symmetry) |
+| `headers` | optional: path to the headers file (`HttpHeadersConfig`); omitted = no configured headers | optional: same file, used for `reject_status`, `[response]`, `[reject]` |
+| `mode` | required: `tunnel` or `unary` | required: only `tunnel` |
 | `timeout` | seconds (`timeout = 5`) or preset name (`timeout = "h2"`); default 5 | same; default 5 |
 | scheme | always `https` | n/a |
 
-The profile is a separate file with only top-level keys (there is no `[http2]`
-header). Relative paths are resolved against the process working directory. The
-profile is loaded once and cached by path, so edits need a restart.
+Both profiles are separate files with only top-level keys (there is no `[http2]`
+header). Relative paths are resolved against the process working directory.
+Each file is loaded once and cached by path, so edits need a restart.
 
-When it is loaded depends on the side. An outbound layer loads and validates the
-profile when the layer is built, so a broken profile stops the program at
-startup, before any connection. An inbound layer loads its optional `config` on
-the first accepted connection. Keys that are not part of the profile are an
-error: loading fails and the message names the offending key.
+When they are loaded depends on the side. An outbound layer loads and validates
+both files when the layer is built (the headers file, when given, is validated
+at build time on both sides), so a broken profile stops the program at startup,
+before any connection. Keys that are not part of the respective schema are an
+error in either file: loading fails and the message names the offending key.
+In particular the flat headers loader rejects `[uplink]`/`[downlink]` sections
+— those only exist in the `xhttp2` headers format.
 
-The `xhttp2` layer reads the same format, extended with per-direction
-`[uplink]`/`[downlink]` sections (see [xhttp2.md](xhttp2.md)).
+The `xhttp2` layer reads the same fingerprint format, and its headers format
+extends the flat one with per-direction `[uplink]`/`[downlink]` sections
+(see [xhttp2.md](xhttp2.md)).
 
 `timeout` covers only the layer handshake, not the connection lifetime. A preset
 name resolves through the `[timeouts]` table at the top of the config (details
@@ -94,14 +125,17 @@ type = "http2"
 path = "/tun"
 host = "example.com"
 method = "POST"
+mode = "tunnel"
 config = "./http2.toml"
 timeout = "h2"
 ```
 
-## Example profile (`http2.toml`)
+## Example profiles (split into two files)
+
+Fingerprint (`http2.toml`, pointed to by `config`) — connection only:
 
 ```toml
-# http2.toml
+# http2.toml  (fingerprint)
 connection_window_update = 15663105
 settings_order = [
     "HEADER_TABLE_SIZE",
@@ -110,7 +144,6 @@ settings_order = [
     "MAX_FRAME_SIZE",
 ]
 pseudo_headers_order = [":method", ":authority", ":scheme", ":path"]
-headers_order = ["user-agent", "accept", "accept-language", "priority"]
 # initial_stream_id = 3             omit to derive it
 
 [settings]
@@ -123,6 +156,13 @@ max_frame_size = 16384
 exclusive = true
 depends_on = 0
 weight = 255
+```
+
+Headers (`http-headers.toml`, pointed to by `headers`) — flat for `http2`:
+
+```toml
+# http-headers.toml
+headers_order = ["user-agent", "accept", "accept-language", "priority"]
 
 [http_headers]
 user-agent = "Mozilla/5.0 (...)"
@@ -255,7 +295,7 @@ pseudo_headers_order = [":method", ":authority", ":scheme", ":path"]
 Set it explicitly. The values themselves come from the layer (`method`,
 `host`, `path`) and the fixed `https` scheme.
 
-### `headers_order` and `http_headers`: request headers
+### `headers_order` and `http_headers`: request headers (headers file)
 
 The request header list is built from these two fields only:
 
@@ -286,9 +326,11 @@ Rules that follow from this:
   connection.
 - The layer adds no headers of its own, not even `content-type` or
   `content-length`. Add what you want to appear in `http_headers`.
-- In the `xhttp2` layer, setting a header value to `"id"` in `[http_headers]` specifies which header carries the Session ID (see [xhttp2.md](xhttp2.md)).
+- The special values `"id"`/`"seq"` have **no** meaning for the flat `http2`
+  loader — they are plain literals there. They only act as markers in the
+  `xhttp2` headers format (see [xhttp2.md](xhttp2.md)).
 
-### `[response]`: successful response headers
+### `[response]`: successful response headers (headers file)
 
 Inbound answers every accepted request with status 200, and the `[response]`
 table defines the headers of that answer in the same format as the request
@@ -309,7 +351,7 @@ server = "nginx"
 - When the table is absent, the response contains only
   `application/octet-stream`, as before.
 
-### `[reject]` and `reject_status`: rejections
+### `[reject]` and `reject_status`: rejections (headers file)
 
 Requests whose `method`, `path` or `host` do not match are rejected. By default
 this is a bare `404` without headers or body. The status code, headers and body
@@ -328,7 +370,7 @@ content-type = "text/html; charset=utf-8"
 ```
 
 - `reject_status` is an arbitrary response code used for rejections. Values
-  outside 100–999 fail profile loading.
+  outside the valid HTTP status range fail profile loading.
 - `[reject]` holds the reject headers in the usual format (`headers_order` +
   `[reject.http_headers]`, lowercase keys). Without the table the rejection
   stays bare (status only).
@@ -342,9 +384,11 @@ content-type = "text/html; charset=utf-8"
 
 ## Streaming
 
-Bodies stream in both directions and are never buffered as a whole. One tunnel
-is one HTTP/2 stream, and one HTTP/2 connection carries one tunnel from the
-outbound for now (multiplexing several tunnels over one connection is planned).
+In `tunnel` mode bodies stream in both directions and are never buffered as a
+whole. One tunnel is one HTTP/2 stream, and one HTTP/2 connection carries one
+tunnel from the outbound for now (multiplexing several tunnels over one
+connection is planned). In `unary` mode each write is its own short-lived
+stream and reads drain the queued responses in order — see above.
 
 The outbound does not wait for the response headers before the first write.
 They are read lazily on the first read from the stream, so a protocol that
@@ -353,13 +397,15 @@ only after reading.
 
 ## ALPS coupling
 
-When `alps = true` in the TLS profile, the same `settings` and `settings_order` are
-re-encoded as the TLS ALPS payload for `h2` (see [tls.md](tls.md)). Browsers
-use that exact encoding, so one profile drives both places on the wire. The TLS layer finds it through
-`http2_path`; point that at the same file as `config` on the `http2` layer (an `xhttp2`
-profile works too). Keep
-them in sync with the browser you imitate: a mismatch between the SETTINGS
-frame and the ALPS payload is itself a fingerprint signal.
+When `alps = true` in the TLS profile, `settings` and `settings_order` from
+the fingerprint are re-encoded as the TLS ALPS payload for `h2` (see
+[tls.md](tls.md)). Browsers use that exact encoding, so one fingerprint drives
+both places on the wire. The TLS layer finds it through its `http2` field;
+point that at the same file as `config` on the `http2`/`xhttp2` layer (both use
+the same `Http2Config`; an `xhttp2` fingerprint works too). The headers file
+plays no role in ALPS. Keep them in sync with the browser you imitate: a
+mismatch between the SETTINGS frame and the ALPS payload is itself a
+fingerprint signal.
 
 ## Gotchas
 
@@ -380,11 +426,16 @@ frame and the ALPS payload is itself a fingerprint signal.
 - Inbound compares `host` with the host part of `:authority`, without the
   port. Write `host = "example.com"`, not `"example.com:443"`. Behind a reverse
   proxy the value is whatever the proxy forwards as `:authority`.
-- The outbound `http2` layer needs `config`. The TLS layer needs `http2_path`
-  only when `alps = true`; point both at the same file.
-- Unknown keys are rejected: the profile fails to load and the error names the
-  key. This includes the former `end_stream_on_headers` key, which has to be
-  removed from old profiles.
+- The outbound `http2` layer needs `config`; `headers` is optional (empty =
+  no configured request headers, bare 404 rejections). The TLS layer needs its
+  `http2` field only when `alps = true`; point it at the same fingerprint file
+  as the `http2`/`xhttp2` layer's `config`.
+- `mode` is required on both sides: outbound accepts `tunnel`/`unary`,
+  inbound only `tunnel`.
+- Unknown keys are rejected in both files: loading fails and the error names
+  the key. This includes the former `end_stream_on_headers` key, which has to
+  be removed from old profiles, and putting `headers_order`/`[http_headers]`
+  into the fingerprint file (they live in the headers file now).
 - To verify the result, capture the outbound's traffic (Wireshark) or log the
   JA3/JA4 and HTTP/2 fingerprint on the server side (for example in nginx),
   and compare it with a capture of the real browser you imitate.
