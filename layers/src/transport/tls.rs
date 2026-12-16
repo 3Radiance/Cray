@@ -26,8 +26,8 @@ struct TlsCfg {
     sni: Option<String>,
     certs: Option<Vec<TlsLayer>>,
     default: Option<String>,
-    tls_path: Option<String>,
-    http2_path: Option<String>,
+    config: Option<String>,
+    http2: Option<String>,
     alpn: Option<Vec<String>>,
 }
 
@@ -163,9 +163,9 @@ impl Layer for Tls {
                 Side::Outbound => {
                     let (sni, tls_path) = (
                         self.cfg.sni.as_deref().expect("checked at build"),
-                        self.cfg.tls_path.as_deref().expect("checked at build"),
+                        self.cfg.config.as_deref().expect("checked at build"),
                     );
-                    client_handshake(stream, sni, tls_path, self.cfg.http2_path.as_deref()).await?
+                    client_handshake(stream, sni, tls_path, self.cfg.http2.as_deref()).await?
                 }
                 Side::Inbound => {
                     server_handshake(stream, self.bundle.as_ref().expect("checked at build"))
@@ -181,17 +181,17 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     let cfg: TlsCfg = params.clone().try_into()?;
     match bcx.side {
         Side::Outbound => {
-            if cfg.sni.is_none() || cfg.tls_path.is_none() {
+            if cfg.sni.is_none() || cfg.config.is_none() {
                 bail!(
                     "tls outbound requires 'sni' and 'tls_path' (+ 'http2_path' when the profile enables alps)"
                 );
             }
-            let tls_path = cfg.tls_path.as_deref().expect("checked above");
+            let tls_path = cfg.config.as_deref().expect("checked above");
             let tls = get_tls(tls_path)?;
             get_or_build_tls_connector(tls_path)
                 .with_context(|| format!("tls profile '{tls_path}'"))?;
             if tls.alps == Some(true) {
-                match cfg.http2_path.as_deref() {
+                match cfg.http2.as_deref() {
                     None => bail!(
                         "tls profile '{tls_path}' enables 'alps' but the layer has no 'http2_path'"
                     ),
@@ -220,7 +220,7 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
                 }
             }
 
-            if cfg.tls_path.is_some() {
+            if cfg.config.is_some() {
                 log_tag!(
                     warn,
                     "TLS",
@@ -229,7 +229,7 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
             }
         }
     }
-    let alpn_wire = match (&cfg.alpn, &cfg.tls_path, bcx.side) {
+    let alpn_wire = match (&cfg.alpn, &cfg.config, bcx.side) {
         (Some(list), _, Side::Inbound) => encode_alpn_wire(list),
         _ => Vec::new(),
     };

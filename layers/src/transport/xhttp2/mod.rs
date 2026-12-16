@@ -1,5 +1,5 @@
 use super::chunk::{ChunkRx, ChunkTx};
-use crate::profiles::{get_or_build_xhttp2_builder, get_xhttp2};
+use crate::profiles::{HeaderProfile, get_http2, get_or_build_http2, get_xh2_headers};
 use anyhow::{Result, anyhow, bail};
 use bytes::Bytes;
 use cray_core::{
@@ -31,6 +31,7 @@ struct XH2Cfg {
     host: Option<String>,
     method: Option<String>,
     config: Option<String>,
+    headers: Option<String>,
     mode: Option<String>,
 }
 
@@ -40,6 +41,7 @@ pub struct XH2 {
     authority: String,
     path: String,
     profile: Option<String>,
+    headers: Option<String>,
     side: Side,
     mode: Mode,
 }
@@ -110,9 +112,12 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
         bail!("XHTTP2 requires 'path', 'host' and 'method'");
     };
 
-    if cfg.config.is_none() {
-        bail!("XHTTP2 requires 'config' (profile path)");
-    }
+    let Some(fingerprint) = cfg.config else {
+        bail!("XHTTP2 requires 'config' (fingerprint profile path)");
+    };
+    let Some(headers_path) = cfg.headers else {
+        bail!("XHTTP2 requires 'headers' (headers profile path)");
+    };
 
     let method: http::Method = method
         .parse()
@@ -122,15 +127,17 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
         bail!("XHTTP2 method must not be GET");
     }
 
-    let h2 = get_xhttp2(cfg.config.as_ref().unwrap())?;
-    if !h2
+    get_http2(&fingerprint).map_err(|e| anyhow!("xhttp2 fingerprint '{fingerprint}': {e:#}"))?;
+    let h = get_xh2_headers(&headers_path)
+        .map_err(|e| anyhow!("xhttp2 headers '{headers_path}': {e:#}"))?;
+    if !h
         .apply_http_headers(&method, &HeaderMap::new())?
         .into_iter()
         .any(|(_, v)| v == "id")
     {
         bail!("XHTTP2 needs a header with the value id ({method} / uplink)");
     }
-    if !h2
+    if !h
         .apply_http_headers(&Method::GET, &HeaderMap::new())?
         .into_iter()
         .any(|(_, v)| v == "id")
@@ -139,9 +146,8 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     }
 
     if bcx.side == Side::Outbound {
-        let profile = cfg.config.as_deref().expect("checked above");
-        get_or_build_xhttp2_builder(profile)
-            .map_err(|e| anyhow!("xhttp2 profile '{profile}': {e:#}"))?;
+        get_or_build_http2(&fingerprint)
+            .map_err(|e| anyhow!("xhttp2 profile '{fingerprint}': {e:#}"))?;
     }
 
     let mode = match cfg.mode.as_deref() {
@@ -155,7 +161,8 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
         method,
         authority: host,
         path,
-        profile: cfg.config,
+        profile: Some(fingerprint),
+        headers: Some(headers_path),
         side: bcx.side,
         mode,
     }))

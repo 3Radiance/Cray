@@ -1,0 +1,13 @@
+# Flat headers for the plain `http2` layer (tunnel mode).
+# Fingerprint (SETTINGS, priorities) lives in http2.toml / conf/fingerprint/*.
+
+headers_order = [
+    "user-agent",
+    "accept",
+    "content-type",
+]
+
+[http_headers]
+"user-agent" = "cray-tunnel"
+"accept" = "*/*"
+"content-type" = "application/octet-stream"

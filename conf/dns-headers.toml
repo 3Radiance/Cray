@@ -1,0 +1,13 @@
+# Headers for the `http2` layer in unary mode (DNS-over-HTTPS style:
+# one POST query -> one message response). Fingerprint lives in http2.toml.
+
+headers_order = [
+    "content-type",
+    "accept",
+    "user-agent",
+]
+
+[http_headers]
+"content-type" = "application/dns-message"
+"accept" = "application/dns-message"
+"user-agent" = "cray-dns"

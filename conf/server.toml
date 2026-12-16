@@ -19,6 +19,7 @@ type = "http2"
 path = "/tun"
 host = "idk.com"
 method = "POST"
+mode = "tunnel"
 
 [[chains.inbound.layers]]
 type = "vless"

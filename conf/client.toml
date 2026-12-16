@@ -15,14 +15,15 @@ addr = "127.0.0.1:10811"
 [[chains.outbound.layers]]
 type = "tls"
 sni = "idk.com"
-tls_path = "./tls.toml"
-http2_path = "./http2.toml"
+config = "./tls.toml"
+http2 = "./http2.toml"
 
 [[chains.outbound.layers]]
 type = "http2"
 path = "/tun"
 host = "idk.com"
 method = "POST"
+mode = "tunnel"
 config = "./http2.toml"
 
 [[chains.outbound.layers]]

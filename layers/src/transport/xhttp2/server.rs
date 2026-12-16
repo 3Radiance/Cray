@@ -1,7 +1,7 @@
 use super::client::MAX_BODY;
 use super::{Channel, Mode, Pair, XH2, XH2Rx, XH2Tx, req_host};
 use super::{ChunkRx, reorder::Reorder};
-use crate::profiles::{Xhttp2Config, get_xhttp2};
+use crate::profiles::{HeaderProfile, Xh2HeadersConfig, get_xh2_headers};
 use crate::transport::chunk::ChunkStream;
 use anyhow::{Result, anyhow};
 use bytes::{Bytes, BytesMut};
@@ -22,7 +22,11 @@ pub trait Expired: Send + Sync {
     fn expired(&self, timeout: Duration) -> bool;
 }
 
-fn build_response(cfg: &Xhttp2Config, method: &Method, sid: &str) -> anyhow::Result<Response<()>> {
+fn build_response(
+    cfg: &Xh2HeadersConfig,
+    method: &Method,
+    sid: &str,
+) -> anyhow::Result<Response<()>> {
     let mut b = Response::builder().status(200);
     let mut content_type = false;
     for (k, v) in cfg.apply_response_headers(method)? {
@@ -41,8 +45,11 @@ fn build_response(cfg: &Xhttp2Config, method: &Method, sid: &str) -> anyhow::Res
     Ok(b.body(()).unwrap())
 }
 
-fn build_reject_response(cfg: &Xhttp2Config, body: Option<&[u8]>) -> anyhow::Result<Response<()>> {
-    let mut b = Response::builder().status(cfg.reject_status.unwrap_or(404));
+fn build_reject_response(
+    cfg: &Xh2HeadersConfig,
+    body: Option<&[u8]>,
+) -> anyhow::Result<Response<()>> {
+    let mut b = Response::builder().status(cfg.reject_status());
     let mut content_type = false;
     for (k, v) in cfg.apply_reject_headers()? {
         if k == http::header::CONTENT_TYPE {
@@ -69,7 +76,7 @@ pub async fn server_handshake(
     Ok(sock)
 }
 
-fn find_id_header(cfg: &Xhttp2Config, method: &Method) -> Result<String> {
+fn find_id_header(cfg: &Xh2HeadersConfig, method: &Method) -> Result<String> {
     cfg.apply_http_headers(method, &HeaderMap::new())?
         .into_iter()
         .find(|(_, v)| v == "id")
@@ -113,8 +120,8 @@ fn route_sid(
     sid.map(str::to_owned)
 }
 
-fn reject(cfg: &Xhttp2Config, mut respond: SendResponse<Bytes>) {
-    let body = cfg.reject_body.as_deref();
+fn reject(cfg: &Xh2HeadersConfig, mut respond: SendResponse<Bytes>) {
+    let body = cfg.reject_body();
     let Ok(r) = build_reject_response(cfg, body) else {
         return;
     };
@@ -140,7 +147,7 @@ async fn deliver(tx: &mpsc::Sender<BoxedStream>, stream: BoxedStream) -> bool {
 async fn on_get(
     mut respond: SendResponse<Bytes>,
     sid: String,
-    cfg: Arc<Xhttp2Config>,
+    cfg: Arc<Xh2HeadersConfig>,
     tx: &mpsc::Sender<BoxedStream>,
 ) {
     let pair = get_or_gen_pair(&sid);
@@ -186,7 +193,7 @@ async fn on_post(
     req: Request<RecvStream>,
     mut respond: SendResponse<Bytes>,
     sid: String,
-    cfg: Arc<Xhttp2Config>,
+    cfg: Arc<Xh2HeadersConfig>,
     method: Method,
     tx: &mpsc::Sender<BoxedStream>,
 ) {
@@ -287,7 +294,7 @@ async fn stream_up(plain: BoxedStream, h2: &XH2) -> Result<BoxedIncomingStream> 
         .max_concurrent_streams(128)
         .initial_window_size(1 << 20)
         .initial_connection_window_size(4 << 20);
-    let cfg = get_xhttp2(h2.profile.as_deref().expect("checked at build"))?;
+    let cfg = get_xh2_headers(h2.headers.as_deref().expect("checked at build"))?;
 
     let mut conn = builder
         .handshake::<_, Bytes>(plain)
@@ -401,7 +408,7 @@ fn get_or_gen_session(sid: &String) -> Arc<Session> {
         .clone()
 }
 
-fn find_seq_header(cfg: &Xhttp2Config, method: &Method) -> Result<String> {
+fn find_seq_header(cfg: &Xh2HeadersConfig, method: &Method) -> Result<String> {
     cfg.apply_http_headers(method, &HeaderMap::new())?
         .into_iter()
         .find(|(_, v)| v == "seq")
@@ -422,7 +429,7 @@ async fn packet_up(plain: BoxedStream, h2: &XH2) -> Result<BoxedIncomingStream> 
         .max_concurrent_streams(128)
         .initial_window_size(1 << 20)
         .initial_connection_window_size(4 << 20);
-    let cfg = get_xhttp2(h2.profile.as_deref().expect("checked at build"))?;
+    let cfg = get_xh2_headers(h2.headers.as_deref().expect("checked at build"))?;
 
     let mut conn = builder
         .handshake::<_, Bytes>(plain)
@@ -527,7 +534,7 @@ async fn get_handle(
     session: Arc<Session>,
     sid: String,
     mut respond: http2::server::SendResponse<Bytes>,
-    cfg: Arc<Xhttp2Config>,
+    cfg: Arc<Xh2HeadersConfig>,
     out: mpsc::Sender<BoxedStream>,
 ) {
     let Some(rx) = session.out_rx.lock().await.take() else {
@@ -559,7 +566,7 @@ async fn post_handle(
     sid: String,
     req: Request<RecvStream>,
     mut respond: http2::server::SendResponse<Bytes>,
-    cfg: Arc<Xhttp2Config>,
+    cfg: Arc<Xh2HeadersConfig>,
     seq: &str,
     method: &Method,
 ) -> Result<()> {

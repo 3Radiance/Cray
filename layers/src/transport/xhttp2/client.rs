@@ -1,6 +1,6 @@
 use super::{Mode, XH2, XH2Rx, XH2Tx};
 use crate::crypto::id::generate_session_id;
-use crate::profiles::{Xhttp2Config, get_or_build_xhttp2_builder, get_xhttp2};
+use crate::profiles::{HeaderProfile, Xh2HeadersConfig, get_or_build_http2, get_xh2_headers};
 use crate::transport::chunk::{ChunkStream, ChunkTx};
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
@@ -19,25 +19,26 @@ use tokio_util::sync::PollSender;
 
 pub const MAX_BODY: usize = 16 * 1024;
 
-pub async fn client_handshake(wire: BoxedStream, h2: &XH2, mode: &Mode) -> Result<BoxedStream> {
+pub async fn client_handshake(wire: BoxedStream, xh2: &XH2, mode: &Mode) -> Result<BoxedStream> {
     let sock = match mode {
-        Mode::StreamUP => stream_up(wire, h2).await?,
-        Mode::PacketUP => packet_up(wire, h2).await?,
+        Mode::StreamUP => stream_up(wire, xh2).await?,
+        Mode::PacketUP => packet_up(wire, xh2).await?,
     };
 
     Ok(sock)
 }
 
-async fn stream_up(wire: BoxedStream, h2: &XH2) -> Result<BoxedStream> {
-    let profile = h2.profile.as_deref().expect("checked at build");
+async fn stream_up(wire: BoxedStream, xh2: &XH2) -> Result<BoxedStream> {
+    let profile = xh2.profile.as_deref().expect("checked at build");
+    let headers_path = xh2.headers.as_deref().expect("checked at build");
     log_tag!(
         trace,
         "XH2",
         "Starting XHTTP/2 client handshake for profile {}",
         profile
     );
-    let builder = get_or_build_xhttp2_builder(profile)?;
-    let http2 = get_xhttp2(profile)?;
+    let builder = get_or_build_http2(profile)?;
+    let headers = get_xh2_headers(headers_path)?;
     let sid = generate_session_id();
 
     let (send_req, conn) = builder
@@ -52,9 +53,9 @@ async fn stream_up(wire: BoxedStream, h2: &XH2) -> Result<BoxedStream> {
     let mut sr = send_req.ready().await?;
 
     let mut post_req = Request::builder()
-        .method(h2.method.clone())
-        .uri(format!("https://{}{}", h2.authority, h2.path));
-    for (k, v) in http2.apply_http_headers(&h2.method, &HeaderMap::new())? {
+        .method(xh2.method.clone())
+        .uri(format!("https://{}{}", xh2.authority, xh2.path));
+    for (k, v) in headers.apply_http_headers(&xh2.method, &HeaderMap::new())? {
         if v == "id" {
             post_req = post_req.header(k.as_str(), &sid);
         } else {
@@ -63,8 +64,8 @@ async fn stream_up(wire: BoxedStream, h2: &XH2) -> Result<BoxedStream> {
     }
     let mut get_req = Request::builder()
         .method("GET")
-        .uri(format!("https://{}{}", h2.authority, h2.path));
-    for (k, v) in http2.apply_http_headers(&Method::GET, &HeaderMap::new())? {
+        .uri(format!("https://{}{}", xh2.authority, xh2.path));
+    for (k, v) in headers.apply_http_headers(&Method::GET, &HeaderMap::new())? {
         if v == "id" {
             get_req = get_req.header(k.as_str(), &sid);
         } else {
@@ -81,8 +82,8 @@ async fn stream_up(wire: BoxedStream, h2: &XH2) -> Result<BoxedStream> {
         trace,
         "XH2",
         "XHTTP/2 client connected to {}{}",
-        h2.authority,
-        h2.path
+        xh2.authority,
+        xh2.path
     );
     Ok(Box::pin(ChunkStream::new(
         XH2Rx::Pending(get_resp),
@@ -90,16 +91,17 @@ async fn stream_up(wire: BoxedStream, h2: &XH2) -> Result<BoxedStream> {
     )))
 }
 
-async fn packet_up(wire: BoxedStream, h2: &XH2) -> Result<BoxedStream> {
-    let profile = h2.profile.as_deref().expect("checked at build");
+async fn packet_up(wire: BoxedStream, xh2: &XH2) -> Result<BoxedStream> {
+    let profile = xh2.profile.as_deref().expect("checked at build");
+    let headers_path = xh2.headers.as_deref().expect("checked at build");
     log_tag!(
         trace,
         "XH2",
         "Starting XHTTP/2 client handshake for profile {}",
         profile
     );
-    let builder = get_or_build_xhttp2_builder(profile)?;
-    let http2 = get_xhttp2(profile)?;
+    let builder = get_or_build_http2(profile)?;
+    let headers = get_xh2_headers(headers_path)?;
     let sid = generate_session_id();
 
     let (send_req, conn) = builder
@@ -115,8 +117,8 @@ async fn packet_up(wire: BoxedStream, h2: &XH2) -> Result<BoxedStream> {
 
     let mut get_req = Request::builder()
         .method("GET")
-        .uri(format!("https://{}{}", h2.authority, h2.path));
-    for (k, v) in http2.apply_http_headers(&Method::GET, &HeaderMap::new())? {
+        .uri(format!("https://{}{}", xh2.authority, xh2.path));
+    for (k, v) in headers.apply_http_headers(&Method::GET, &HeaderMap::new())? {
         if v == "id" {
             get_req = get_req.header(k.as_str(), &sid);
         } else {
@@ -127,9 +129,9 @@ async fn packet_up(wire: BoxedStream, h2: &XH2) -> Result<BoxedStream> {
     let (get_resp, _) = sr.send_request(get_req.body(())?, true)?;
     let (tx, rx) = mpsc::channel(64);
 
-    let xh2 = h2.clone();
+    let xh2 = xh2.clone();
     tokio::spawn(async move {
-        if let Err(e) = post_seq(sr.clone(), rx, http2.clone(), sid, xh2).await {
+        if let Err(e) = post_seq(sr.clone(), rx, headers.clone(), sid, xh2).await {
             log_tag!(warn, "XH2", "packet_up post_seq task failed: {e:#}");
         }
     });
@@ -143,7 +145,7 @@ async fn packet_up(wire: BoxedStream, h2: &XH2) -> Result<BoxedStream> {
 async fn post_seq(
     sr: SendRequest<Bytes>,
     mut rx: mpsc::Receiver<Bytes>,
-    h2: Arc<Xhttp2Config>,
+    headers: Arc<Xh2HeadersConfig>,
     sid: String,
     xh2: XH2,
 ) -> Result<()> {
@@ -152,7 +154,7 @@ async fn post_seq(
         if buf.is_empty() {
             spawn_uplink(
                 sr.clone(),
-                h2.clone(),
+                headers.clone(),
                 xh2.clone(),
                 sid.clone(),
                 seq,
@@ -163,12 +165,26 @@ async fn post_seq(
 
         while buf.len() > MAX_BODY {
             let chunk = buf.split_to(MAX_BODY);
-            spawn_uplink(sr.clone(), h2.clone(), xh2.clone(), sid.clone(), seq, chunk);
+            spawn_uplink(
+                sr.clone(),
+                headers.clone(),
+                xh2.clone(),
+                sid.clone(),
+                seq,
+                chunk,
+            );
             seq += 1;
         }
 
         if !buf.is_empty() {
-            spawn_uplink(sr.clone(), h2.clone(), xh2.clone(), sid.clone(), seq, buf);
+            spawn_uplink(
+                sr.clone(),
+                headers.clone(),
+                xh2.clone(),
+                sid.clone(),
+                seq,
+                buf,
+            );
             seq += 1;
         }
     }
@@ -177,7 +193,7 @@ async fn post_seq(
 
 fn spawn_uplink(
     sr: SendRequest<Bytes>,
-    h2: Arc<Xhttp2Config>,
+    headers: Arc<Xh2HeadersConfig>,
     xh2: XH2,
     sid: String,
     seq: u64,
@@ -186,9 +202,9 @@ fn spawn_uplink(
     tokio::spawn(async move {
         let sid8 = sid.get(..8).unwrap_or(&sid).to_owned();
         let len = payload.len();
-        let reject_status = h2.reject_status.unwrap_or(404);
-        let max_retries: u32 = h2.retries.unwrap_or(3) as u32;
-        let base_delay_ms = h2.retry_timeout_ms.unwrap_or(200);
+        let reject_status = headers.reject_status.unwrap_or(404);
+        let max_retries: u32 = headers.retries.unwrap_or(3) as u32;
+        let base_delay_ms = headers.retry_timeout_ms.unwrap_or(200);
         let backoff =
             |attempt: u32| Duration::from_millis(base_delay_ms.saturating_mul(attempt as u64 + 1));
 
@@ -209,7 +225,7 @@ fn spawn_uplink(
                 }
             };
 
-            let req = match build_post(&h2, &xh2, &sid, &seq.to_string()) {
+            let req = match build_post(&headers, &xh2, &sid, &seq.to_string()) {
                 Ok(r) => r,
                 Err(e) => {
                     log_tag!(
@@ -366,11 +382,11 @@ fn spawn_uplink(
     });
 }
 
-fn build_post(h2: &Xhttp2Config, xh2: &XH2, sid: &str, seq: &str) -> Result<Request<()>> {
+fn build_post(headers: &Xh2HeadersConfig, xh2: &XH2, sid: &str, seq: &str) -> Result<Request<()>> {
     let mut req = Request::builder()
         .method(&xh2.method)
         .uri(format!("https://{}{}", xh2.authority, xh2.path));
-    for (k, v) in h2.apply_http_headers(&xh2.method, &HeaderMap::new())? {
+    for (k, v) in headers.apply_http_headers(&xh2.method, &HeaderMap::new())? {
         if v == "id" {
             req = req.header(k.as_str(), sid);
         } else if v == "seq" {

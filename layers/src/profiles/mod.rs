@@ -1,15 +1,14 @@
+mod headers;
 mod http2;
 mod tls;
-mod xhttp2;
 
+pub use headers::{HeaderProfile, HttpHeadersConfig, Xh2HeadersConfig};
 pub use http2::Http2Config;
 pub use tls::TlsConfig;
-pub use xhttp2::Http2Config as Xhttp2Config;
 
 use crate::fingerprint::http2::builder::http2_builder;
 use crate::fingerprint::tls::builder::{set_alpn_select_callback, tls_builder};
 use crate::fingerprint::tls::cert::CertPair;
-use crate::fingerprint::xhttp2::builder::xhttp2_builder;
 use anyhow::Result;
 use btls::ssl::{SslAcceptor, SslConnector, SslMethod};
 use cray_core::log_tag;
@@ -44,18 +43,18 @@ fn http2_builder_cache() -> &'static DashMap<ProfileKey, Arc<::http2::client::Bu
     CACHE.get_or_init(DashMap::new)
 }
 
-fn xhttp2_builder_cache() -> &'static DashMap<ProfileKey, Arc<::http2::client::Builder>> {
-    static CACHE: OnceLock<DashMap<ProfileKey, Arc<::http2::client::Builder>>> = OnceLock::new();
-    CACHE.get_or_init(DashMap::new)
-}
-
 fn http2_alps_cache() -> &'static DashMap<ProfileKey, Arc<Http2Config>> {
     static CACHE: OnceLock<DashMap<ProfileKey, Arc<Http2Config>>> = OnceLock::new();
     CACHE.get_or_init(DashMap::new)
 }
 
-fn xhttp2_cache() -> &'static DashMap<ProfileKey, Arc<Xhttp2Config>> {
-    static CACHE: OnceLock<DashMap<ProfileKey, Arc<Xhttp2Config>>> = OnceLock::new();
+fn http_headers_cache() -> &'static DashMap<ProfileKey, Arc<HttpHeadersConfig>> {
+    static CACHE: OnceLock<DashMap<ProfileKey, Arc<HttpHeadersConfig>>> = OnceLock::new();
+    CACHE.get_or_init(DashMap::new)
+}
+
+fn xh2_headers_cache() -> &'static DashMap<ProfileKey, Arc<Xh2HeadersConfig>> {
+    static CACHE: OnceLock<DashMap<ProfileKey, Arc<Xh2HeadersConfig>>> = OnceLock::new();
     CACHE.get_or_init(DashMap::new)
 }
 
@@ -79,12 +78,22 @@ pub fn get_http2(profile_path: &str) -> Result<Arc<Http2Config>> {
     Ok(built)
 }
 
-pub fn get_xhttp2(profile_path: &str) -> Result<Arc<Xhttp2Config>> {
-    let cache = xhttp2_cache();
+pub fn get_http_headers(profile_path: &str) -> Result<Arc<HttpHeadersConfig>> {
+    let cache = http_headers_cache();
     if let Some(c) = cache.get(profile_path) {
         return Ok(Arc::clone(&c));
     }
-    let built = Arc::new(Xhttp2Config::load(profile_path)?);
+    let built = Arc::new(HttpHeadersConfig::load(profile_path)?);
+    cache.insert(profile_path.to_string(), Arc::clone(&built));
+    Ok(built)
+}
+
+pub fn get_xh2_headers(profile_path: &str) -> Result<Arc<Xh2HeadersConfig>> {
+    let cache = xh2_headers_cache();
+    if let Some(c) = cache.get(profile_path) {
+        return Ok(Arc::clone(&c));
+    }
+    let built = Arc::new(Xh2HeadersConfig::load(profile_path)?);
     cache.insert(profile_path.to_string(), Arc::clone(&built));
     Ok(built)
 }
@@ -94,18 +103,7 @@ pub fn get_http2_for_alps(profile_path: &str) -> Result<Arc<Http2Config>> {
     if let Some(c) = cache.get(profile_path) {
         return Ok(Arc::clone(&c));
     }
-    let h2 = match Http2Config::load(profile_path) {
-        Ok(h) => h,
-        Err(plain_err) => match get_xhttp2(profile_path) {
-            Ok(x) => Http2Config::from(&*x),
-            Err(x_err) => {
-                return Err(anyhow::anyhow!(
-                    "profile '{profile_path}' is not a valid http2 or xhttp2 profile\n  http2: {plain_err:#}\n  xhttp2: {x_err:#}"
-                ));
-            }
-        },
-    };
-    h2.validate()?;
+    let h2 = Http2Config::load(profile_path)?;
     let built = Arc::new(h2);
     cache.insert(profile_path.to_string(), Arc::clone(&built));
     Ok(built)
@@ -151,28 +149,6 @@ pub fn get_or_build_http2(profile_path: &str) -> Result<Arc<::http2::client::Bui
         profile_path
     );
     let built = Arc::new(http2_builder(profile_path)?);
-    cache.insert(profile_path.to_string(), Arc::clone(&built));
-    Ok(built)
-}
-
-pub fn get_or_build_xhttp2_builder(profile_path: &str) -> Result<Arc<::http2::client::Builder>> {
-    let cache = xhttp2_builder_cache();
-    if let Some(c) = cache.get(profile_path) {
-        log_tag!(
-            debug,
-            "XH2",
-            "Using cached XHTTP/2 builder for profile {}",
-            profile_path
-        );
-        return Ok(Arc::clone(&c));
-    }
-    log_tag!(
-        debug,
-        "XH2",
-        "Building XHTTP/2 builder for profile {}",
-        profile_path
-    );
-    let built = Arc::new(xhttp2_builder(profile_path)?);
     cache.insert(profile_path.to_string(), Arc::clone(&built));
     Ok(built)
 }
