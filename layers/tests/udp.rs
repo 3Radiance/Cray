@@ -167,10 +167,10 @@ impl Layer for DialTerm {
             let mut d = dialer
                 .dial_to_datagram(
                     cx,
-                    ConnectRequest {
+                    Some(ConnectRequest {
                         addr: "127.0.0.1".into(),
                         port: 0,
-                    },
+                    }),
                 )
                 .await
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
@@ -252,6 +252,9 @@ name = "main"
 [[chains.inbound.layers]]
 type = "udp"
 addr = "127.0.0.1:{port}"
+gc_inerval_secs = 1
+idle_timeout_secs = 120
+max_sessions = 1000
 [[chains.inbound.layers]]
 type = "dgterm"
 [[chains.outbound.layers]]
@@ -344,6 +347,9 @@ tag = "echo"
 [[chains.inbound.layers]]
 type = "udp"
 addr = "127.0.0.1:{port}"
+gc_inerval_secs = 1
+idle_timeout_secs = 120
+max_sessions = 1000
 [[chains.inbound.layers]]
 type = "echoterm"
 "#
@@ -381,6 +387,9 @@ name = "listener"
 [[chains.inbound.layers]]
 type = "udp"
 addr = "127.0.0.1:{port}"
+gc_inerval_secs = 1
+idle_timeout_secs = 120
+max_sessions = 1000
 [[chains.inbound.layers]]
 type = "echoterm"
 "#

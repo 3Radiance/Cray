@@ -14,11 +14,17 @@ submit_layer!("udp", build);
 #[serde(deny_unknown_fields)]
 struct UdpCfg {
     addr: Option<String>,
+    gc_inerval_secs: Option<u64>,
+    idle_timeout_secs: Option<u64>,
+    max_sessions: Option<usize>,
 }
 
 struct Udp {
     addr: Option<String>,
     side: Side,
+    gc_inerval: Option<Duration>,
+    idle_timeout: Option<Duration>,
+    max_sessions: Option<usize>,
 }
 
 struct UdpIncoming {
@@ -44,14 +50,32 @@ impl IncomingDgram for UdpIncoming {
 
 pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     let cfg: UdpCfg = params.clone().try_into()?;
-    if bcx.side == Side::Inbound && cfg.addr.is_none() {
-        bail!("udp inbound need addr")
+    if bcx.side == Side::Inbound
+        && (cfg.addr.is_none()
+            || cfg.gc_inerval_secs.is_none()
+            || cfg.idle_timeout_secs.is_none()
+            || cfg.max_sessions.is_none())
+    {
+        bail!("udp inbound need addr/gc_inerval/idle_timeout/max_sessions")
     }
 
-    Ok(Box::new(Udp {
-        addr: cfg.addr,
-        side: bcx.side,
-    }))
+    if bcx.side == Side::Outbound {
+        Ok(Box::new(Udp {
+            addr: cfg.addr,
+            side: bcx.side,
+            gc_inerval: None,
+            idle_timeout: None,
+            max_sessions: cfg.max_sessions,
+        }))
+    } else {
+        Ok(Box::new(Udp {
+            addr: cfg.addr,
+            side: bcx.side,
+            gc_inerval: Some(Duration::from_secs(cfg.gc_inerval_secs.unwrap())),
+            idle_timeout: Some(Duration::from_secs(cfg.idle_timeout_secs.unwrap())),
+            max_sessions: cfg.max_sessions,
+        }))
+    }
 }
 
 impl Layer for Udp {
@@ -78,7 +102,11 @@ impl Layer for Udp {
             match self.side {
                 Side::Inbound => {
                     let addr = self.addr.clone().expect("checked at build");
-                    let lis = UdpListener::bind(addr).await?;
+                    let gc = self.gc_inerval.clone().expect("checked at build");
+                    let idle = self.idle_timeout.clone().expect("checked at build");
+                    let max = self.max_sessions.clone().expect("checked at build");
+                    let lis =
+                        UdpListener::bind_with_timeouts_and_capacity(addr, gc, idle, max).await?;
                     return Ok(Output::Datagrams(Box::new(UdpIncoming { listener: lis })));
                 }
                 Side::Outbound => {
