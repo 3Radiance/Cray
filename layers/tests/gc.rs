@@ -19,8 +19,8 @@
 
 #[cfg(test)]
 mod tests {
+    use cray_core::BoundedDashMap;
     use cray_layers::transport::xhttp2::server::{PairEntry, Session, gc_iteration};
-    use dashmap::DashMap;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use tokio::time::{Duration, Instant};
@@ -45,7 +45,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_gc_removes_expired_sessions() {
-        let cache = DashMap::new();
+        let cache = BoundedDashMap::new(1024);
         let mut vec = Vec::new();
 
         // Created 40s ago, never used (last_used == 0), no GET attached:
@@ -55,8 +55,8 @@ mod tests {
         // Created just now: idle for ~0s -> kept.
         let session_fresh = Arc::new(Session::new());
 
-        cache.insert("expired_session_id".to_string(), session_expired);
-        cache.insert("fresh_session_id".to_string(), session_fresh);
+        let _ = cache.insert("expired_session_id".to_string(), session_expired);
+        let _ = cache.insert("fresh_session_id".to_string(), session_fresh);
 
         assert_eq!(cache.len(), 2);
 
@@ -70,14 +70,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_gc_keeps_recently_used_sessions() {
-        let cache = DashMap::new();
+        let cache = BoundedDashMap::new(1024);
         let mut vec = Vec::new();
 
         // Created 60s ago, last used 20s ago (last_used == 40_000ms):
         // 60s - 40s = 20s of idleness, below the 30s timeout -> kept.
         let session = session_created_ago(60);
         session.last_used.store(40_000, Ordering::Relaxed);
-        cache.insert("active_id".to_string(), session);
+        let _ = cache.insert("active_id".to_string(), session);
 
         let timeout = Duration::from_secs(30);
         gc_iteration(&cache, timeout, &mut vec).await;
@@ -88,14 +88,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_gc_keeps_get_attached_sessions() {
-        let cache = DashMap::new();
+        let cache = BoundedDashMap::new(1024);
         let mut vec = Vec::new();
 
         // Created 60s ago and fully idle, but a GET stream is attached to it:
         // the get_attached gate outranks the timeout -> kept.
         let session = session_created_ago(60);
         session.get_attached.store(true, Ordering::Relaxed);
-        cache.insert("attached_id".to_string(), session);
+        let _ = cache.insert("attached_id".to_string(), session);
 
         let timeout = Duration::from_secs(30);
         gc_iteration(&cache, timeout, &mut vec).await;
@@ -106,11 +106,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_gc_reuses_vec_and_clears_it() {
-        let cache = DashMap::new();
+        let cache = BoundedDashMap::new(1024);
         let mut vec = vec!["stale_entry".to_string()];
 
         let session = session_created_ago(40);
-        cache.insert("expired_id".to_string(), session);
+        let _ = cache.insert("expired_id".to_string(), session);
 
         let timeout = Duration::from_secs(30);
         gc_iteration(&cache, timeout, &mut vec).await;
@@ -123,11 +123,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_gc_pair_dropped_even_when_fresh() {
-        let cache = DashMap::new();
+        let cache = BoundedDashMap::new(1024);
         let mut vec = Vec::new();
 
         // Pair was delivered (done == true) just now: drop regardless of age.
-        cache.insert("delivered_id".to_string(), pair_entry_done_now());
+        let _ = cache.insert("delivered_id".to_string(), pair_entry_done_now());
 
         let timeout = Duration::from_secs(30);
         gc_iteration(&cache, timeout, &mut vec).await;
@@ -138,12 +138,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_gc_pair_zombie_dropped_after_timeout() {
-        let cache = DashMap::new();
+        let cache = BoundedDashMap::new(1024);
         let mut vec = Vec::new();
 
         // Parked but never delivered (done == false), created 40s ago:
         // zombie -> dropped at the 30s timeout.
-        cache.insert("zombie_id".to_string(), pair_entry_ago(40));
+        let _ = cache.insert("zombie_id".to_string(), pair_entry_ago(40));
 
         let timeout = Duration::from_secs(30);
         gc_iteration(&cache, timeout, &mut vec).await;
@@ -154,12 +154,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_gc_pair_keeps_active_pairing_window() {
-        let cache = DashMap::new();
+        let cache = BoundedDashMap::new(1024);
         let mut vec = Vec::new();
 
         // Fresh parked pair (done == false, created just now): GET and POST
         // are still within the pairing window -> kept.
-        cache.insert("pairing_id".to_string(), Arc::new(PairEntry::new()));
+        let _ = cache.insert("pairing_id".to_string(), Arc::new(PairEntry::new()));
 
         let timeout = Duration::from_secs(30);
         gc_iteration(&cache, timeout, &mut vec).await;

@@ -180,6 +180,15 @@ pub struct Xh2HeadersConfig {
     pub reject_body: Option<Vec<u8>>,
 
     #[serde(default)]
+    pub max_sessions: Option<usize>,
+
+    #[serde(default)]
+    pub gc_interval_secs: Option<u64>,
+
+    #[serde(default)]
+    pub gc_timeout_secs: Option<u64>,
+
+    #[serde(default)]
     pub retries: Option<u8>,
 
     #[serde(default)]

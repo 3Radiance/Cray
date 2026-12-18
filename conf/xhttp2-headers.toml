@@ -10,6 +10,9 @@
 # reject_status = 418
 # retries = 3
 # retry_timeout_ms = 200
+# max_sessions = 1000  # server-side cap for session/pairing tables (default 1000)
+# gc_interval_secs = 15  # session GC sweep interval, seconds (default 15)
+# gc_timeout_secs = 30   # idle timeout for GC expiry, seconds (default 30)
 
 # "id" is required on both legs; "seq" is required on the uplink in PacketUp mode.
 # Do not put content-type = "application/grpc" on the downlink (GET).

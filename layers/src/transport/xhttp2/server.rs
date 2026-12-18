@@ -5,8 +5,7 @@ use crate::profiles::{HeaderProfile, Xh2HeadersConfig, get_xh2_headers};
 use crate::transport::chunk::ChunkStream;
 use anyhow::{Result, anyhow};
 use bytes::{Bytes, BytesMut};
-use cray_core::{BoxedIncomingStream, BoxedStream, log_tag};
-use dashmap::DashMap;
+use cray_core::{BoundedDashMap, BoxedIncomingStream, BoxedStream, log_tag};
 use http::Request;
 use http::{HeaderMap, Method, Response};
 use http2::{RecvStream, server::SendResponse};
@@ -150,7 +149,10 @@ async fn on_get(
     cfg: Arc<Xh2HeadersConfig>,
     tx: &mpsc::Sender<BoxedStream>,
 ) {
-    let pair = get_or_gen_pair(&sid);
+    let Some(pair) = get_or_gen_pair(&sid, &cfg) else {
+        reject(&cfg, respond);
+        return;
+    };
     let mut guard = pair.state.lock().await;
 
     let Ok(r) = build_response(&cfg, &Method::GET, &sid) else {
@@ -197,7 +199,10 @@ async fn on_post(
     method: Method,
     tx: &mpsc::Sender<BoxedStream>,
 ) {
-    let pair = get_or_gen_pair(&sid);
+    let Some(pair) = get_or_gen_pair(&sid, &cfg) else {
+        reject(&cfg, respond);
+        return;
+    };
     let mut guard = pair.state.lock().await;
     let Ok(r) = build_response(&cfg, &method, &sid) else {
         return;
@@ -265,20 +270,63 @@ impl Expired for PairEntry {
     }
 }
 
-fn pair_cache() -> &'static DashMap<String, Arc<PairEntry>> {
-    static CACHE: OnceLock<DashMap<String, Arc<PairEntry>>> = OnceLock::new();
+const DEFAULT_MAX_SESSIONS: usize = 1000;
+const DEFAULT_GC_INTERVAL_SECS: u64 = 15;
+const DEFAULT_GC_TIMEOUT_SECS: u64 = 30;
+
+fn max_sessions(cfg: &Xh2HeadersConfig) -> usize {
+    cfg.max_sessions
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_MAX_SESSIONS)
+}
+
+fn gc_interval(cfg: &Xh2HeadersConfig) -> Duration {
+    Duration::from_secs(
+        cfg.gc_interval_secs
+            .filter(|&n| n > 0)
+            .unwrap_or(DEFAULT_GC_INTERVAL_SECS),
+    )
+}
+
+fn gc_timeout(cfg: &Xh2HeadersConfig) -> Duration {
+    Duration::from_secs(
+        cfg.gc_timeout_secs
+            .filter(|&n| n > 0)
+            .unwrap_or(DEFAULT_GC_TIMEOUT_SECS),
+    )
+}
+
+pub fn pair_cache(
+    cap: usize,
+    gc_interval: Duration,
+    gc_timeout: Duration,
+) -> &'static BoundedDashMap<String, Arc<PairEntry>> {
+    static CACHE: OnceLock<BoundedDashMap<String, Arc<PairEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| {
-        tokio::spawn(async move { session_gc(pair_cache()).await });
-        DashMap::new()
+        tokio::spawn(async move {
+            session_gc(
+                pair_cache(cap, gc_interval, gc_timeout),
+                gc_interval,
+                gc_timeout,
+            )
+            .await
+        });
+
+        BoundedDashMap::new(cap)
     })
 }
 
-fn get_or_gen_pair(sid: &str) -> Arc<PairEntry> {
-    pair_cache()
-        .entry(sid.to_string())
-        .or_insert_with(|| Arc::new(PairEntry::new()))
-        .value()
-        .clone()
+fn get_or_gen_pair(sid: &str, cfg: &Xh2HeadersConfig) -> Option<Arc<PairEntry>> {
+    let cache = pair_cache(max_sessions(cfg), gc_interval(cfg), gc_timeout(cfg));
+    if let Some(e) = cache.get(&sid.to_string()) {
+        return Some(e.value().clone());
+    }
+    let new = Arc::new(PairEntry::new());
+    match cache.insert(sid.to_string(), new.clone()) {
+        Ok(Some(prev)) => Some(prev),
+        Ok(None) => Some(new),
+        Err(_) => None,
+    }
 }
 
 async fn stream_up(plain: BoxedStream, h2: &XH2) -> Result<BoxedIncomingStream> {
@@ -392,20 +440,36 @@ impl Expired for Session {
     }
 }
 
-fn session_cache() -> &'static DashMap<String, Arc<Session>> {
-    static CACHE: OnceLock<DashMap<String, Arc<Session>>> = OnceLock::new();
+pub fn session_cache(
+    cap: usize,
+    gc_interval: Duration,
+    gc_timeout: Duration,
+) -> &'static BoundedDashMap<String, Arc<Session>> {
+    static CACHE: OnceLock<BoundedDashMap<String, Arc<Session>>> = OnceLock::new();
     CACHE.get_or_init(|| {
-        tokio::spawn(async move { session_gc(session_cache()).await });
-        DashMap::new()
+        tokio::spawn(async move {
+            session_gc(
+                session_cache(cap, gc_interval, gc_timeout),
+                gc_interval,
+                gc_timeout,
+            )
+            .await
+        });
+        BoundedDashMap::new(cap)
     })
 }
 
-fn get_or_gen_session(sid: &String) -> Arc<Session> {
-    session_cache()
-        .entry(sid.to_owned())
-        .or_insert_with(|| Arc::new(Session::new()))
-        .value()
-        .clone()
+fn get_or_gen_session(sid: &String, cfg: &Xh2HeadersConfig) -> Option<Arc<Session>> {
+    let cache = session_cache(max_sessions(cfg), gc_interval(cfg), gc_timeout(cfg));
+    if let Some(e) = cache.get(sid) {
+        return Some(e.value().clone());
+    }
+    let new = Arc::new(Session::new());
+    match cache.insert(sid.clone(), new.clone()) {
+        Ok(Some(prev)) => Some(prev),
+        Ok(None) => Some(new),
+        Err(_) => None,
+    }
 }
 
 fn find_seq_header(cfg: &Xh2HeadersConfig, method: &Method) -> Result<String> {
@@ -473,7 +537,10 @@ async fn packet_up(plain: BoxedStream, h2: &XH2) -> Result<BoxedIncomingStream> 
                 reject(&cfg, respond);
                 continue;
             };
-            let session = get_or_gen_session(&sid);
+            let Some(session) = get_or_gen_session(&sid, &cfg) else {
+                reject(&cfg, respond);
+                continue;
+            };
 
             if is_get {
                 let cfg = cfg.clone();
@@ -505,7 +572,7 @@ async fn packet_up(plain: BoxedStream, h2: &XH2) -> Result<BoxedIncomingStream> 
     Ok(Box::new(Channel(rx)))
 }
 
-pub struct XH2RxPacketUp(Option<mpsc::Receiver<Bytes>>, String);
+pub struct XH2RxPacketUp(Option<mpsc::Receiver<Bytes>>, String, usize);
 
 impl ChunkRx for XH2RxPacketUp {
     fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Option<Bytes>>> {
@@ -523,7 +590,12 @@ impl ChunkRx for XH2RxPacketUp {
 
 impl Drop for XH2RxPacketUp {
     fn drop(&mut self) {
-        session_cache().remove(&self.1);
+        session_cache(
+            self.2,
+            Duration::from_secs(DEFAULT_GC_INTERVAL_SECS),
+            Duration::from_secs(DEFAULT_GC_TIMEOUT_SECS),
+        )
+        .remove(&self.1);
         if let Some(rx) = self.0.take() {
             drop(rx);
         }
@@ -549,7 +621,7 @@ async fn get_handle(
     };
 
     let stream: BoxedStream = Box::pin(ChunkStream::new(
-        XH2RxPacketUp(Some(rx), sid),
+        XH2RxPacketUp(Some(rx), sid, max_sessions(&cfg)),
         XH2Tx(send_stream),
     ));
 
@@ -598,18 +670,18 @@ async fn post_handle(
         Ok(_) => {}
         Err(_) => {
             drop(guard);
-            session_cache().remove(&sid);
+            session_cache(max_sessions(&cfg), gc_interval(&cfg), gc_timeout(&cfg)).remove(&sid);
             reject(&cfg, respond);
             return Err(anyhow!("Reject, invalid seq"));
         }
     };
     for chunk in &guard.buf {
         if chunk.is_empty() {
-            session_cache().remove(&sid);
+            session_cache(max_sessions(&cfg), gc_interval(&cfg), gc_timeout(&cfg)).remove(&sid);
             break;
         }
         if session.out_tx.send(chunk.to_owned()).await.is_err() {
-            session_cache().remove(&sid);
+            session_cache(max_sessions(&cfg), gc_interval(&cfg), gc_timeout(&cfg)).remove(&sid);
             break;
         }
     }
@@ -630,9 +702,13 @@ async fn post_handle(
     Ok(())
 }
 
-pub async fn session_gc<E: Expired>(cache: &DashMap<String, Arc<E>>) {
-    let mut interval = interval(Duration::from_secs(15));
-    let timeout = Duration::from_secs(30);
+pub async fn session_gc<E: Expired>(
+    cache: &'static BoundedDashMap<String, Arc<E>>,
+    gc_interval: Duration,
+    gc_timeout: Duration,
+) {
+    let mut interval = interval(gc_interval);
+    let timeout = gc_timeout;
     let mut vec: Vec<String> = Vec::with_capacity(64);
 
     loop {
@@ -643,23 +719,22 @@ pub async fn session_gc<E: Expired>(cache: &DashMap<String, Arc<E>>) {
 }
 
 pub async fn gc_iteration<E: Expired>(
-    cache: &DashMap<String, Arc<E>>,
+    cache: &BoundedDashMap<String, Arc<E>>,
     timeout: Duration,
     vec: &mut Vec<String>,
 ) {
     vec.clear();
 
-    for entry in cache.iter() {
-        let sid = entry.key();
-        let session = entry.value();
-
+    cache.retain(|sid, session| {
         if session.expired(timeout) {
             vec.push(sid.clone());
+            false
+        } else {
+            true
         }
-    }
+    });
 
-    for sid in vec {
-        cache.remove(sid);
+    for sid in vec.iter() {
         log_tag!(debug, "XH2", "Session timeout delete {sid}")
     }
 }
