@@ -1071,7 +1071,7 @@ headers = "{h}""#
 }
 
 // ============ packet-up retry ============
-// Клиент должен ретраить чужой не-200 (CF/nginx) и НЕ ретраить наш reject_status.
+// Client must retry foreign non-200 (CF/nginx) and NOT retry our reject_status.
 fn make_retry_profile(tag: &str, reject_status: u16, retries: u8) -> (PathBuf, PathBuf) {
     write_profile(
         tag,
@@ -1196,7 +1196,7 @@ async fn test_xhttp2_packet_up_retries_transient_then_delivers() {
         .await
         .expect("client write");
 
-    // ждём пока сервер примет тело после ретрая
+    // wait until the server accepts the body after the retry
     within("retry delivers", async {
         loop {
             {
@@ -1226,7 +1226,7 @@ async fn test_xhttp2_packet_up_no_retry_on_backend_reject() {
         let a = attempts.clone();
         let d = delivered.clone();
         tokio::spawn(async move {
-            // всегда отвечаем нашим reject_status -> клиент не должен ретраить
+            // always answer with our reject_status -> client must not retry
             run_flaky_packet_server(server_wire, a, d, usize::MAX, 418).await;
         });
     }
@@ -1247,7 +1247,7 @@ async fn test_xhttp2_packet_up_no_retry_on_backend_reject() {
 
     client.write_all(b"no-retry").await.expect("client write");
 
-    // даём время на возможные (нежелательные) ретраи: бэкофф 200+400+... > 1с
+    // give unwanted retries time to happen: backoff 200+400+... > 1s
     tokio::time::sleep(Duration::from_millis(1500)).await;
 
     let n = *attempts.lock().unwrap().get(&0).unwrap_or(&0);
@@ -1261,7 +1261,7 @@ async fn test_xhttp2_packet_up_no_retry_on_backend_reject() {
 #[tokio::test]
 async fn test_xhttp2_packet_up_retry_delay_respected() {
     init_tracing();
-    // base delay 300ms: backoff 300, 600, ... — меряем паузы между попытками на сервере
+    // base delay 300ms: backoff 300, 600, ... — measure gaps between attempts on the server
     let (fp, hdr) = write_profile(
         "pu-retry-delay",
         r#"
@@ -1326,7 +1326,7 @@ headers_order = ["x-session-id", "user-agent"]
                     }
                 }
                 hits.lock().unwrap().push(std::time::Instant::now());
-                // первые 2 попытки seq=0 валим чужой 503, третья — успех
+                // fail the first 2 attempts of seq=0 with foreign 503, third succeeds
                 let n = hits.lock().unwrap().len();
                 if seq == 0 && n <= 2 {
                     let r = Response::builder().status(503).body(()).unwrap();
@@ -1376,8 +1376,8 @@ headers_order = ["x-session-id", "user-agent"]
 
     let t = hits.lock().unwrap().clone();
     assert!(t.len() >= 3, "expected >=3 attempts, got {}", t.len());
-    // backoff: 300*(0+1)=300ms перед 2-й попыткой, 300*(1+1)=600ms перед 3-й.
-    // допуск на шедулинг — режем 50ms снизу.
+    // backoff: 300*(0+1)=300ms before the 2nd attempt, 300*(1+1)=600ms before the 3rd.
+    // scheduling slack — cut 50ms off the bottom.
     let d1 = t[1].duration_since(t[0]).as_millis();
     let d2 = t[2].duration_since(t[1]).as_millis();
     assert!(
