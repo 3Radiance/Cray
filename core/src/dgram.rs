@@ -254,15 +254,6 @@ impl UdpListener {
             tx,
         )
     }
-    pub async fn bind(addr: impl ToSocketAddrs + Send) -> Result<Self> {
-        Self::bind_with_timeouts_and_capacity(
-            addr,
-            Duration::from_secs(10),
-            Duration::from_secs(120),
-            1000,
-        )
-        .await
-    }
 
     pub async fn bind_with_timeouts_and_capacity(
         addr: impl ToSocketAddrs + Send,
@@ -275,6 +266,10 @@ impl UdpListener {
         l.start_accept(tx);
         l.gc_with(gc_interval, idle_timeout);
         Ok(l)
+    }
+
+    pub fn session_count(&self) -> usize {
+        self.sessions.len()
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -372,7 +367,7 @@ fn start_send(
     });
 }
 
-fn unpack_or_log<T, E: Display>(r: Result<T, E>) -> Option<T> {
+pub fn unpack_or_log<T, E: Display>(r: Result<T, E>) -> Option<T> {
     match r {
         Err(e) => {
             log_tag!(error, "UOL", "Error: {e}");

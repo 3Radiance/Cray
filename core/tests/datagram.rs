@@ -263,7 +263,14 @@ async fn udp_generic_echo_over_traits() {
 const LISTENER_TIMEOUT: Duration = Duration::from_secs(2);
 
 async fn bind_listener() -> (UdpListener, SocketAddr) {
-    let l = UdpListener::bind("127.0.0.1:0").await.unwrap();
+    let l = UdpListener::bind_with_timeouts_and_capacity(
+        "127.0.0.1:0",
+        Duration::from_secs(10),
+        Duration::from_secs(120),
+        1000,
+    )
+    .await
+    .unwrap();
     let addr = l.local_addr().unwrap();
     (l, addr)
 }
@@ -693,4 +700,85 @@ async fn listener_cap_frees_after_gc_turnover() {
     assert_eq!(peer_b, b.local_addr().unwrap());
     let n = server_recv(&mut sess_b, &mut buf).await;
     assert_eq!(&buf[..n], b"b2");
+}
+
+#[tokio::test]
+async fn garbage_sessions_do_not_block_legit_client() {
+    let mut l = UdpListener::bind_with_timeouts_and_capacity(
+        "127.0.0.1:0",
+        Duration::from_millis(50),
+        Duration::from_millis(300),
+        100,
+    )
+    .await
+    .unwrap();
+    let addr = l.local_addr().unwrap();
+
+    // Garbage flood from a side task: 1000 clients, each its own port.
+    let flood_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let flood_done = flood_done.clone();
+        tokio::spawn(async move {
+            for _ in 0..1000 {
+                if let Ok(s) = UdpSocket::bind("127.0.0.1:0").await {
+                    let _ = s.send_to(b"x", addr).await;
+                }
+            }
+            flood_done.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+
+    // Upper layer in THIS task: accept sessions, drop garbage ones, and
+    // every tick verify dropped sessions really leave the listener map.
+    let mut handlers = tokio::task::JoinSet::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    tick.tick().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        tokio::select! {
+            res = l.accept() => {
+                let Ok((_, mut dup)) = res else { break };
+                handlers.spawn(async move {
+                    let mut buf = [0u8; 64];
+                    // first packet decides: garbage -> dup dropped on return
+                    let _ = dup.recv(&mut buf).await;
+                });
+            }
+            _ = tick.tick() => {
+                while handlers.try_join_next().is_some() {}
+                if flood_done.load(std::sync::atomic::Ordering::SeqCst)
+                    && l.session_count() == 0
+                {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "garbage sessions never left the listener map ({} left)",
+                    l.session_count()
+                );
+            }
+        }
+    }
+    assert_eq!(
+        l.session_count(),
+        0,
+        "dropped sessions must not sit in the map"
+    );
+
+    // Honest client must get a session right away.
+    let mut good = new_client(addr).await;
+    good.send(b"valid").await.unwrap();
+
+    let (_, mut session) = accept_one(&mut l).await;
+    let mut buf = [0u8; 64];
+    let n = server_recv(&mut session, &mut buf).await;
+    assert_eq!(&buf[..n], b"valid");
+    session.send(b"ok").await.unwrap();
+
+    let mut reply = [0u8; 2];
+    let n = tokio::time::timeout(Duration::from_secs(3), good.recv(&mut reply))
+        .await
+        .expect("reply timed out")
+        .unwrap();
+    assert_eq!(&reply[..n], b"ok");
 }
