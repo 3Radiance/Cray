@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use anyhow::{Result, anyhow, bail};
 use cray_core::log_tag;
 use cray_core::{
@@ -40,29 +42,34 @@ impl Layer for Pipe {
         }
     }
 
+    fn default_timeout(&self) -> Option<std::time::Duration> {
+        Some(Duration::from_secs(5))
+    }
+
     fn call<'a>(&'a self, input: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
         Box::pin(async move {
-            let mut client = input.stream()?;
+            let client = input.stream()?;
             let dialer: &Dialer = cx
                 .get::<Dialer>()
                 .ok_or_else(|| anyhow!("Dialer dont have"))?;
-            let cr = if self.cr {
+            let stream = if self.cr {
                 let con = cx
                     .get::<ConnectRequest>()
                     .ok_or_else(|| anyhow!("ConnectRequest dont have"))?;
                 log_tag!(info, "PIPE", "Piping to {}:{}", con.addr, con.port);
-                con
+                dialer.dial_to(cx, Some(con.to_owned())).await?
             } else {
                 log_tag!(debug, "PIPE", "Piping with empty target (cr = false)");
-                &ConnectRequest {
-                    addr: String::new(),
-                    port: 0,
-                }
+                dialer.dial_to(cx, None).await?
             };
 
-            let mut stream = dialer.dial_to(cx, cr.to_owned()).await?;
-
-            tokio::io::copy_bidirectional(&mut client, &mut stream).await?;
+            tokio::spawn(async move {
+                let mut client = client;
+                let mut steam = stream;
+                if let Err(e) = tokio::io::copy_bidirectional(&mut client, &mut steam).await {
+                    log_tag!(error, "PIPE", "Error copy_bidirectional: {e}");
+                }
+            });
 
             Ok(Output::Done)
         })

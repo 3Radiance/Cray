@@ -6,7 +6,7 @@ use cray_core::{
     Side, key, log_tag,
 };
 use serde::Deserialize;
-use tokio::io::{AsyncRead, AsyncWrite};
+use std::time::Duration;
 
 use crate::submit_layer;
 
@@ -52,6 +52,10 @@ impl Layer for Vless {
         }
     }
 
+    fn default_timeout(&self) -> Option<Duration> {
+        Some(Duration::from_secs(5))
+    }
+
     fn call<'a>(&'a self, input: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
         Box::pin(async move {
             match self.side {
@@ -72,7 +76,7 @@ impl Layer for Vless {
                     let t = cx
                         .get::<ConnectRequest>()
                         .ok_or_else(|| anyhow!("no ConnectRequest in Cx"))?;
-                    let wire = dialer.dial_to(cx, t.clone()).await?;
+                    let wire = dialer.dial_to(cx, Some(t.clone())).await?;
 
                     self.client(stream, wire, t, cx).await?;
 
@@ -84,17 +88,13 @@ impl Layer for Vless {
 }
 
 impl Vless {
-    async fn client<C, W>(
+    async fn client(
         &self,
-        mut plain: C,
-        mut wire: W,
+        plain: BoxedStream,
+        mut wire: BoxedStream,
         t: &ConnectRequest,
         _cx: &Cx,
-    ) -> Result<()>
-    where
-        C: AsyncRead + AsyncWrite + Unpin + Send + Sync,
-        W: AsyncRead + AsyncWrite + Unpin + Send + Sync,
-    {
+    ) -> Result<()> {
         log_tag!(
             info,
             "VLESS",
@@ -104,21 +104,30 @@ impl Vless {
         );
         handshake::client_handshake(&self.uuid, &mut wire, t.port, &t.addr).await?;
 
-        tokio::io::copy_bidirectional(&mut plain, &mut wire).await?;
+        tokio::spawn(async move {
+            let mut plain = plain;
+            let mut wire = wire;
+            if let Err(e) = tokio::io::copy_bidirectional(&mut plain, &mut wire).await {
+                log_tag!(error, "VLESS", "Error copy_bidirectional: {e}");
+            }
+        });
         Ok(())
     }
 
-    async fn server<W>(&self, mut wire: W, dialer: &Dialer, cx: &Cx) -> Result<()>
-    where
-        W: AsyncRead + AsyncWrite + Unpin + Send + Sync,
-    {
+    async fn server(&self, mut wire: BoxedStream, dialer: &Dialer, cx: &Cx) -> Result<()> {
         log_tag!(info, "VLESS", "Server VLESS relay started");
         let req = handshake::server_handshake(&self.uuid, &mut wire).await?;
         log_tag!(info, "VLESS", "Parsed upstream target: {:?}", req);
 
-        let mut plain = dialer.dial_to(cx, req).await?;
+        let plain = dialer.dial_to(cx, Some(req)).await?;
 
-        tokio::io::copy_bidirectional(&mut plain, &mut wire).await?;
+        tokio::spawn(async move {
+            let mut plain = plain;
+            let mut wire = wire;
+            if let Err(e) = tokio::io::copy_bidirectional(&mut plain, &mut wire).await {
+                log_tag!(error, "VLESS", "Error copy_bidirectional: {e}");
+            }
+        });
 
         Ok(())
     }
