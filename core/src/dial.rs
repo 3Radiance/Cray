@@ -22,11 +22,13 @@ pub enum Dialer {
     DgramOnce(Arc<Mutex<Option<BoxedDatagram>>>),
 }
 impl Dialer {
-    pub async fn dial_to(&self, cx: &Cx, target: ConnectRequest) -> Result<BoxedStream> {
+    pub async fn dial_to(&self, cx: &Cx, target: Option<ConnectRequest>) -> Result<BoxedStream> {
+        let mut cx = cx.clone();
+        if let Some(cr) = target {
+            cx.put(cr);
+        }
         match self {
             Dialer::Chain(chain) => {
-                let mut cx = cx.clone();
-                cx.put(target);
                 let mut input = Input::None;
                 for e in &chain.entries {
                     log_tag!(debug, "DIALER", "calling layer: {}", e.name);
@@ -41,13 +43,11 @@ impl Dialer {
             }
             Dialer::Stage { below, stage } => {
                 let (a, b) = tokio::io::duplex(32 * 1024);
-                let mut c = cx.clone();
-                c.put(target);
-                c.put((**below).clone());
+                cx.put((**below).clone());
                 let st = stage.clone();
                 tokio::spawn(async move {
                     log_tag!(debug, "DIALER", "calling stage: {}", st.name);
-                    if let Err(e) = st.layer.call(Input::Stream(Box::pin(b)), &mut c).await {
+                    if let Err(e) = st.layer.call(Input::Stream(Box::pin(b)), &mut cx).await {
                         log_tag!(error, "DIALER", "stage '{}': {:#}", st.name, e);
                     }
                 });
@@ -63,11 +63,17 @@ impl Dialer {
         }
     }
 
-    pub async fn dial_to_datagram(&self, cx: &Cx, target: ConnectRequest) -> Result<BoxedDatagram> {
+    pub async fn dial_to_datagram(
+        &self,
+        cx: &Cx,
+        target: Option<ConnectRequest>,
+    ) -> Result<BoxedDatagram> {
+        let mut cx = cx.clone();
+        if let Some(cr) = target {
+            cx.put(cr);
+        }
         match &self {
             Dialer::Chain(chain) => {
-                let mut cx = cx.clone();
-                cx.put(target);
                 let mut input = Input::None;
                 for e in &chain.entries {
                     log_tag!(debug, "DIALER", "calling layer: {}", e.name);
@@ -82,13 +88,11 @@ impl Dialer {
             }
             Dialer::DgramStage { below, stage } => {
                 let (a, b) = DatagramDuplex::new(64);
-                let mut c = cx.clone();
-                c.put(target);
-                c.put((**below).clone());
+                cx.put((**below).clone());
                 let st = stage.clone();
                 tokio::spawn(async move {
                     log_tag!(debug, "DIALER", "calling stage: {}", st.name);
-                    if let Err(e) = st.layer.call(Input::Datagram(Box::pin(b)), &mut c).await {
+                    if let Err(e) = st.layer.call(Input::Datagram(Box::pin(b)), &mut cx).await {
                         log_tag!(error, "DIALER", "stage '{}': {:#}", st.name, e);
                     }
                 });

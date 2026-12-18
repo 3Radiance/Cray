@@ -90,10 +90,10 @@ impl Layer for Term {
             let mut out = dialer
                 .dial_to(
                     cx,
-                    ConnectRequest {
+                    Some(ConnectRequest {
                         addr: "example.com".into(),
                         port: 443,
-                    },
+                    }),
                 )
                 .await?;
             out.read_to_end(&mut buf).await?;

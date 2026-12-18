@@ -78,6 +78,40 @@ impl Layer for DgramDial {
 
 struct Secret;
 
+struct PutSecret;
+impl Layer for PutSecret {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn provides(&self) -> Vec<Key> {
+        vec![key::<Secret>()]
+    }
+    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            cx.put(Secret);
+            Ok(Output::Stream(i.stream()?))
+        })
+    }
+}
+
+struct CheckSecret;
+impl Layer for CheckSecret {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn requires(&self) -> Vec<Key> {
+        vec![key::<Secret>()]
+    }
+    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            if cx.get::<Secret>().is_none() {
+                anyhow::bail!("Secret missing in Cx");
+            }
+            Ok(Output::Stream(i.stream()?))
+        })
+    }
+}
+
 struct Needy;
 impl Layer for Needy {
     fn ports(&self) -> Ports {
@@ -103,6 +137,8 @@ fn reg() -> Registry {
     r.add("term", |_, _| b(Term));
     r.add("dgramdial", |_, _| b(DgramDial));
     r.add("needy", |_, _| b(Needy));
+    r.add("putsecret", |_, _| b(PutSecret));
+    r.add("checksecret", |_, _| b(CheckSecret));
     r
 }
 
@@ -163,21 +199,21 @@ fn dummy_stream() -> Input {
 fn branch_inbound_pipe_builds() {
     let _g = lock_mu();
     let eng = Engine::build_branch(&inbound_branch(&["wrap"]), &reg(), bcx).unwrap();
-    assert!(matches!(eng, Engine::Branch { .. }));
+    assert!(matches!(eng, Engine::InBranch { .. }));
 }
 
 #[test]
 fn branch_outbound_pipe_builds() {
     let _g = lock_mu();
     let eng = Engine::build_branch(&outbound_branch(&["fakedial", "wrap"]), &reg(), bcx).unwrap();
-    assert!(matches!(eng, Engine::Branch { .. }));
+    assert!(matches!(eng, Engine::OutBranch { .. }));
 }
 
 #[test]
 fn branch_outbound_datagram_pipe_builds() {
     let _g = lock_mu();
     let eng = Engine::build_branch(&outbound_branch(&["dgramdial"]), &reg(), bcx).unwrap();
-    assert!(matches!(eng, Engine::Branch { .. }));
+    assert!(matches!(eng, Engine::OutBranch { .. }));
 }
 
 #[test]
@@ -185,7 +221,7 @@ fn branch_routed_from_build_entry() {
     let _g = lock_mu();
     // one-sided chain without protos routes to Branch through build
     let eng = Engine::build(&inbound_branch(&["wrap"]), &reg(), bcx).unwrap();
-    assert!(matches!(eng, Engine::Branch { .. }));
+    assert!(matches!(eng, Engine::InBranch { .. }));
 }
 
 #[test]
@@ -200,7 +236,7 @@ fn branch_lone_listener_is_rejected() {
 fn branch_outbound_source_builds() {
     let _g = lock_mu();
     let eng = Engine::build_branch(&outbound_branch(&["fakedial"]), &reg(), bcx).unwrap();
-    assert!(matches!(eng, Engine::Branch { .. }));
+    assert!(matches!(eng, Engine::OutBranch { .. }));
 }
 
 #[test]
@@ -246,9 +282,71 @@ async fn branch_apply_runs_stream_pipeline() {
         let _g = lock_mu();
         Engine::build_branch(&inbound_branch(&["wrap"]), &reg(), bcx).unwrap()
     };
-    let out = eng.apply(&Cx::default(), dummy_stream()).await.unwrap();
+    let out = eng.apply(&mut Cx::default(), dummy_stream()).await.unwrap();
     assert!(
         matches!(out, Input::Stream(_)),
         "wrap must pass the stream through"
     );
+}
+
+#[tokio::test]
+async fn branch_cx_put_survives_apply_in() {
+    let _g = lock_mu();
+    let eng = Engine::build_branch(&inbound_branch(&["putsecret", "wrap"]), &reg(), bcx).unwrap();
+    assert!(matches!(eng, Engine::InBranch { .. }));
+
+    let mut cx = Cx::default();
+    let out = eng.apply_in(&mut cx, dummy_stream()).await.unwrap();
+    assert!(matches!(out, Input::Stream(_)));
+    assert!(
+        cx.get::<Secret>().is_some(),
+        "value put inside the branch must survive in the caller's Cx"
+    );
+}
+
+#[tokio::test]
+async fn branch_cx_visible_to_later_layers() {
+    let _g = lock_mu();
+    let eng =
+        Engine::build_branch(&inbound_branch(&["putsecret", "checksecret"]), &reg(), bcx).unwrap();
+
+    let mut cx = Cx::default();
+    eng.apply(&mut cx, dummy_stream())
+        .await
+        .expect("later layer must see the earlier put");
+}
+
+#[tokio::test]
+async fn branch_cx_put_survives_apply_out() {
+    let _g = lock_mu();
+    let eng = Engine::build_branch(&outbound_branch(&["putsecret"]), &reg(), bcx).unwrap();
+    assert!(matches!(eng, Engine::OutBranch { .. }));
+
+    let mut cx = Cx::default();
+    eng.apply_out(&mut cx, dummy_stream()).await.unwrap();
+    assert!(cx.get::<Secret>().is_some());
+}
+
+#[tokio::test]
+async fn branch_apply_in_on_outbound_bails() {
+    let _g = lock_mu();
+    let eng = Engine::build_branch(&outbound_branch(&["wrap"]), &reg(), bcx).unwrap();
+
+    let mut cx = Cx::default();
+    match eng.apply_in(&mut cx, dummy_stream()).await {
+        Ok(_) => panic!("apply_in on outbound branch must bail"),
+        Err(e) => assert!(format!("{e:#}").contains("apply_in"), "{e:#}"),
+    }
+}
+
+#[tokio::test]
+async fn branch_apply_out_on_inbound_bails() {
+    let _g = lock_mu();
+    let eng = Engine::build_branch(&inbound_branch(&["wrap"]), &reg(), bcx).unwrap();
+
+    let mut cx = Cx::default();
+    match eng.apply_out(&mut cx, dummy_stream()).await {
+        Ok(_) => panic!("apply_out on inbound branch must bail"),
+        Err(e) => assert!(format!("{e:#}").contains("apply_out"), "{e:#}"),
+    }
 }

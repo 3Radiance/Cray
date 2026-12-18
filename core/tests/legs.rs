@@ -134,10 +134,10 @@ impl Layer for DgramRelay {
             let mut d = dialer
                 .dial_to_datagram(
                     cx,
-                    ConnectRequest {
+                    Some(ConnectRequest {
                         addr: "stage-pipe".into(),
                         port: 0,
-                    },
+                    }),
                 )
                 .await?;
             let mut msg = b"relayed:".to_vec();
@@ -218,10 +218,10 @@ impl Layer for StreamPipeTerm {
             let mut w = dialer
                 .dial_to(
                     cx,
-                    ConnectRequest {
+                    Some(ConnectRequest {
                         addr: "example.com".into(),
                         port: 443,
-                    },
+                    }),
                 )
                 .await?;
             let mut buf = Vec::new();
@@ -324,10 +324,10 @@ impl Layer for DgramPipeTerm {
             let mut w = dialer
                 .dial_to_datagram(
                     cx,
-                    ConnectRequest {
+                    Some(ConnectRequest {
                         addr: "example.com".into(),
                         port: 443,
-                    },
+                    }),
                 )
                 .await?;
             poll_fn(|cx| Pin::new(&mut w).poll_send(cx, b"ping"))

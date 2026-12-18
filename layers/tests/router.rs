@@ -118,10 +118,10 @@ impl Layer for LegTerm {
             let mut w = dialer
                 .dial_to(
                     cx,
-                    ConnectRequest {
+                    Some(ConnectRequest {
                         addr: "example.com".into(),
                         port: 443,
-                    },
+                    }),
                 )
                 .await?;
             w.write_all(&buf).await?;
@@ -161,10 +161,10 @@ impl Layer for OutTerm {
             let mut w = dialer
                 .dial_to(
                     cx,
-                    ConnectRequest {
+                    Some(ConnectRequest {
                         addr: "example.com".into(),
                         port: 443,
-                    },
+                    }),
                 )
                 .await?;
             w.write_all(b"ping").await?;
@@ -286,7 +286,7 @@ fn branch_single_wrap_builds() {
     // no protos: routed to branch. A lone passthrough takes a Stream
     // and returns a Stream, which is a valid branch pipeline.
     let eng = Engine::build_leg(&inbound_conf(&["pass"]), &reg(), bcx).unwrap();
-    assert!(matches!(eng, Engine::Branch { .. }));
+    assert!(matches!(eng, Engine::InBranch { .. }));
 }
 
 #[test]

@@ -285,7 +285,7 @@ headers = "{}"
     .context("build branch")?;
 
     let input = eng
-        .apply(&Cx::default(), Input::None)
+        .apply(&mut Cx::default(), Input::None)
         .await
         .context("branch apply (tcp->tls->http2 handshake)")?;
     let mut stream = input.stream()?;

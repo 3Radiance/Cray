@@ -36,9 +36,20 @@ pub enum Engine {
         terminal: Entry,
         dialer: Dialer,
     },
-    Branch {
+    InBranch {
         branch: Arc<Chain>,
     },
+    OutBranch {
+        branch: Arc<Chain>,
+    },
+}
+
+pub enum EngineKind {
+    Full,
+    InLeg,
+    OutLeg,
+    InBranch,
+    OutBranch,
 }
 
 impl Engine {
@@ -181,7 +192,7 @@ impl Engine {
                     e.name
                 );
             }
-            return Ok(Engine::Branch {
+            return Ok(Engine::InBranch {
                 branch: Arc::new(Chain { entries: head }),
             });
         }
@@ -203,7 +214,7 @@ impl Engine {
                     e.name
                 );
             }
-            return Ok(Engine::Branch {
+            return Ok(Engine::OutBranch {
                 branch: Arc::new(Chain { entries: dial }),
             });
         }
@@ -214,10 +225,59 @@ impl Engine {
         ))
     }
 
-    pub async fn apply(&self, cx: &Cx, input: Input) -> Result<Input> {
+    pub async fn apply(&self, mut cx: &mut Cx, input: Input) -> Result<Input> {
+        let branch = {
+            match self {
+                Engine::InBranch { branch } => branch,
+                Engine::OutBranch { branch } => branch,
+                _ => bail!("apply is only supported for branch engines"),
+            }
+        };
+        let mut input = input;
+        for e in &branch.entries {
+            log_tag!(debug, "BRANCH", "calling layer: {}", e.name);
+            match with_timeout(&e.name, e.timeout, e.layer.call(input, &mut cx)).await? {
+                Output::Stream(s) => input = Input::Stream(s),
+                Output::Datagram(s) => input = Input::Datagram(s),
+                Output::Skip(inp) => input = inp,
+                _ => bail!(
+                    "branch chain: layer '{}' must give stream, datagram or skip",
+                    e.name
+                ),
+            }
+        }
+        Ok(input)
+    }
+
+    pub async fn apply_in(&self, mut cx: &mut Cx, input: Input) -> Result<Input> {
         match self {
-            Engine::Branch { branch } => {
-                let mut cx = cx.clone();
+            Engine::InBranch { branch } => {
+                let mut input = input;
+                for e in &branch.entries {
+                    log_tag!(debug, "BRANCH", "calling layer: {}", e.name);
+                    match with_timeout(&e.name, e.timeout, e.layer.call(input, &mut cx)).await? {
+                        Output::Stream(s) => input = Input::Stream(s),
+                        Output::Datagram(s) => input = Input::Datagram(s),
+                        Output::Skip(inp) => input = inp,
+                        _ => bail!(
+                            "branch chain: layer '{}' must give stream, datagram or skip",
+                            e.name
+                        ),
+                    }
+                }
+                Ok(input)
+            }
+            Engine::OutBranch { .. } => {
+                bail!("apply_in is only supported for branch inbound engines")
+            }
+
+            _ => bail!("apply is only supported for branch engines"),
+        }
+    }
+
+    pub async fn apply_out(&self, mut cx: &mut Cx, input: Input) -> Result<Input> {
+        match self {
+            Engine::OutBranch { branch } => {
                 let mut input = input;
                 for e in &branch.entries {
                     log_tag!(debug, "BRANCH", "calling layer: {}", e.name);
@@ -234,7 +294,20 @@ impl Engine {
                 Ok(input)
             }
 
+            Engine::InBranch { .. } => {
+                bail!("apply_out is only supported for branch outbound engines")
+            }
             _ => bail!("apply is only supported for branch engines"),
+        }
+    }
+
+    pub fn kind(&self) -> EngineKind {
+        match self {
+            Engine::Full { .. } => EngineKind::Full,
+            Engine::InBranch { .. } => EngineKind::InBranch,
+            Engine::InLeg { .. } => EngineKind::InLeg,
+            Engine::OutBranch { .. } => EngineKind::OutBranch,
+            Engine::OutLeg { .. } => EngineKind::OutLeg,
         }
     }
 
@@ -536,7 +609,13 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
             Engine::OutLeg { terminal, dialer } => {
                 cx.put(dialer.clone());
                 log_tag!(debug, "CHAIN", "calling layer: {}", terminal.name);
-                return match terminal.layer.call(input, &mut cx).await? {
+                return match with_timeout(
+                    &terminal.name,
+                    terminal.timeout,
+                    terminal.layer.call(input, &mut cx),
+                )
+                .await?
+                {
                     Output::Done => Ok(()),
                     _ => bail!("terminal layer '{}' must give Done", terminal.name),
                 };
@@ -558,7 +637,9 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
                 let st = st.clone();
                 tokio::spawn(async move {
                     log_tag!(debug, "CHAIN", "calling stage: {}", st.name);
-                    if let Err(e) = st.layer.call(inp, &mut c).await {
+                    if let Err(e) =
+                        with_timeout(&st.name, st.timeout, st.layer.call(inp, &mut c)).await
+                    {
                         log_tag!(error, "CHAIN", "stage '{}': {:#}", st.name, e);
                     }
                 });
@@ -567,7 +648,13 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
                 cx.put(dialer.clone());
             }
             log_tag!(debug, "CHAIN", "calling layer: {}", terminal_d.name);
-            return match terminal_d.layer.call(input, &mut cx).await? {
+            return match with_timeout(
+                &terminal_d.name,
+                terminal_d.timeout,
+                terminal_d.layer.call(input, &mut cx),
+            )
+            .await?
+            {
                 Output::Done => Ok(()),
                 _ => bail!("terminal layer '{}' must give Done", terminal_d.name),
             };

@@ -82,10 +82,10 @@ impl Layer for Term {
             let mut out = dialer
                 .dial_to(
                     cx,
-                    ConnectRequest {
+                    Some(ConnectRequest {
                         addr: "example.com".into(),
                         port: 443,
-                    },
+                    }),
                 )
                 .await?;
             out.write_all(b"ping").await?;
@@ -120,10 +120,10 @@ impl Layer for Prox {
             let mut down = dialer
                 .dial_to(
                     cx,
-                    ConnectRequest {
+                    Some(ConnectRequest {
                         addr: "example.com".into(),
                         port: 443,
-                    },
+                    }),
                 )
                 .await?;
             down.write_all(&req).await?;
@@ -155,10 +155,10 @@ impl Layer for Relay {
             let mut d = dialer
                 .dial_to(
                     cx,
-                    ConnectRequest {
+                    Some(ConnectRequest {
                         addr: "stage-pipe".into(),
                         port: 0,
-                    },
+                    }),
                 )
                 .await?;
             let msg = format!("{}{}", self.0, String::from_utf8_lossy(&buf)).into_bytes();
@@ -460,10 +460,10 @@ async fn once_dialer_hands_out_its_stream_exactly_once() {
     let mut s = dial
         .dial_to(
             &cx,
-            ConnectRequest {
+            Some(ConnectRequest {
                 addr: "x".into(),
                 port: 0,
-            },
+            }),
         )
         .await
         .expect("first dial");
@@ -476,10 +476,10 @@ async fn once_dialer_hands_out_its_stream_exactly_once() {
     let err = match dial
         .dial_to(
             &cx,
-            ConnectRequest {
+            Some(ConnectRequest {
                 addr: "x".into(),
                 port: 0,
-            },
+            }),
         )
         .await
     {
