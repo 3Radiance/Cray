@@ -10,6 +10,8 @@ pub enum InsertError {
     Full,
 }
 
+use dashmap::mapref::entry::Entry;
+
 impl fmt::Display for InsertError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -102,78 +104,88 @@ impl<K: Eq + Hash + Clone + Send + Sync, V: Send + Sync> BoundedDashMap<K, V> {
     }
 
     pub fn insert(&self, k: K, v: V) -> Result<Option<V>, (K, V)> {
-        if self.map.contains_key(&k) {
-            return Ok(self.map.insert(k, v));
-        }
-
-        if self
-            .len
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                (n < self.cap).then_some(n + 1)
-            })
-            .is_err()
-        {
-            return Err((k, v));
-        }
-
-        if self.map.contains_key(&k) {
-            self.len.fetch_sub(1, Ordering::SeqCst);
-            return Ok(self.map.insert(k, v));
-        }
-        self.order
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_back(k.clone());
-        Ok(self.map.insert(k, v))
-    }
-
-    pub fn insert_evict(&self, k: K, v: V) -> Result<Option<V>, InsertError> {
-        if self.map.contains_key(&k) {
-            return Ok(self.map.insert(k, v));
-        }
-
-        match self
-            .len
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                (n < self.cap).then_some(n + 1)
-            }) {
-            Ok(_) => {
-                if self.map.contains_key(&k) {
-                    self.len.fetch_sub(1, Ordering::SeqCst);
-                    return Ok(self.map.insert(k, v));
+        match self.map.entry(k) {
+            Entry::Occupied(mut e) => Ok(Some(e.insert(v))),
+            Entry::Vacant(e) => {
+                if self
+                    .len
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                        (n < self.cap).then_some(n + 1)
+                    })
+                    .is_err()
+                {
+                    return Err((e.into_key(), v));
                 }
+                let key = e.key().clone();
+                e.insert(v);
                 self.order
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .push_back(k.clone());
-                Ok(self.map.insert(k, v))
+                    .push_back(key);
+                Ok(None)
             }
-            Err(_) => {
-                let removed = if let Some(old) = self
-                    .order
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front()
-                {
-                    self.map.remove(&old)
-                } else if let Some(e) = self.map.iter().next() {
-                    let victim = e.key().clone();
-                    drop(e);
-                    self.map.remove(&victim)
-                } else {
-                    return Err(InsertError::Full);
-                };
-                if removed.is_none() {
-                    self.len.fetch_sub(1, Ordering::SeqCst);
-                }
-                if !self.map.contains_key(&k) {
-                    self.order
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push_back(k.clone());
-                }
+        }
+    }
 
-                Ok(self.map.insert(k, v))
+    pub fn insert_evict(&self, k: K, v: V) -> Result<Option<V>, InsertError> {
+        loop {
+            match self.map.entry(k.clone()) {
+                Entry::Occupied(mut e) => return Ok(Some(e.insert(v))),
+                Entry::Vacant(e) => {
+                    match self
+                        .len
+                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                            (n < self.cap).then_some(n + 1)
+                        }) {
+                        Ok(_) => {
+                            let key = e.key().clone();
+                            e.insert(v);
+                            self.order
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push_back(key);
+                            return Ok(None);
+                        }
+                        Err(_) => {
+                            drop(e);
+                            let mut evicted = false;
+                            loop {
+                                let old = {
+                                    self.order
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .pop_front()
+                                };
+                                let Some(old) = old else { break };
+                                if self.map.remove(&old).is_some() {
+                                    self.len.fetch_sub(1, Ordering::SeqCst);
+                                    evicted = true;
+                                    break;
+                                }
+                            }
+                            if !evicted {
+                                let victim = self.map.iter().next().map(|e| e.key().clone());
+                                match victim {
+                                    None => {
+                                        if self.cap == 0 {
+                                            return Err(InsertError::Full);
+                                        }
+                                        std::thread::yield_now();
+                                    }
+                                    Some(victim) => {
+                                        if self.map.remove(&victim).is_some() {
+                                            self.len.fetch_sub(1, Ordering::SeqCst);
+                                            evicted = true;
+                                        }
+                                    }
+                                }
+                            }
+                            if !evicted {
+                                continue;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -186,6 +198,14 @@ impl<K: Eq + Hash + Clone + Send + Sync, V: Send + Sync> BoundedDashMap<K, V> {
             .retain(|x| x != k);
         self.len.fetch_sub(1, Ordering::SeqCst);
         Some(out)
+    }
+
+    pub fn contains_key<Q>(&self, k: &Q) -> bool
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: std::hash::Hash + Eq + ?Sized,
+    {
+        self.map.contains_key(k)
     }
 
     pub fn get(&self, k: &K) -> Option<dashmap::mapref::one::Ref<'_, K, V>> {

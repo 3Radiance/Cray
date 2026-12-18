@@ -279,3 +279,203 @@ async fn dash_mt_race_check_then_act_overshoots_cap() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dash_mt_concurrent_same_key_insert_keeps_len_exact() {
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+
+    const WORKERS: usize = 8;
+    let m = Arc::new(BoundedDashMap::new(4));
+    let barrier = Arc::new(Barrier::new(WORKERS));
+    let mut tasks = Vec::new();
+    for _ in 0..WORKERS {
+        let (m, barrier) = (m.clone(), barrier.clone());
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            // Hammer the SAME key from every worker: updates must not
+            // inflate or deflate the slot accounting.
+            for j in 0..50u32 {
+                m.insert("shared".to_string(), j).unwrap();
+            }
+        }));
+    }
+    for t in tasks {
+        t.await.unwrap();
+    }
+
+    assert_eq!(m.len(), 1, "same-key updates must keep len == 1");
+    assert!(m.get(&"shared".to_string()).is_some());
+
+    // Cap accounting must still be intact afterwards: exactly cap-1
+    // more distinct keys fit, the next one is rejected.
+    for i in 0..3u32 {
+        assert!(
+            m.insert(format!("k{i}"), i).is_ok(),
+            "distinct key {i} must fit"
+        );
+    }
+    assert_eq!(m.len(), 4);
+    assert!(
+        m.insert("overflow".to_string(), 99).is_err(),
+        "cap must still be enforced"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dash_mt_insert_evict_spam_never_exceeds_cap() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::Barrier;
+
+    const CAP: usize = 16;
+    const WORKERS: usize = 8;
+    const PER_WORKER: usize = 200;
+
+    let m = Arc::new(BoundedDashMap::new(CAP));
+    let barrier = Arc::new(Barrier::new(WORKERS));
+    let mut all_keys = Vec::new();
+    for t in 0..WORKERS {
+        for j in 0..PER_WORKER {
+            all_keys.push(format!("w{t}-{j}"));
+        }
+    }
+
+    let mut tasks = Vec::new();
+    for t in 0..WORKERS {
+        let (m, barrier) = (m.clone(), barrier.clone());
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            for j in 0..PER_WORKER {
+                m.insert_evict(format!("w{t}-{j}"), j).unwrap();
+            }
+        }));
+    }
+
+    tokio::time::timeout(Duration::from_secs(15), async move {
+        for t in tasks {
+            t.await.unwrap();
+        }
+    })
+    .await
+    .expect("insert_evict spam deadlocked");
+
+    assert_eq!(m.len(), CAP, "evicting inserts must pin len at the cap");
+    let present = all_keys.iter().filter(|k| m.contains_key(*k)).count();
+    assert_eq!(
+        present, CAP,
+        "accounted len and actual keys in map must agree"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dash_mt_insert_evict_same_key_keeps_len_exact() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::Barrier;
+
+    const WORKERS: usize = 8;
+
+    let m = Arc::new(BoundedDashMap::new(4));
+    let barrier = Arc::new(Barrier::new(WORKERS));
+    let mut tasks = Vec::new();
+    for _ in 0..WORKERS {
+        let (m, barrier) = (m.clone(), barrier.clone());
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            for j in 0..100u32 {
+                m.insert_evict("shared".to_string(), j).unwrap();
+            }
+        }));
+    }
+
+    tokio::time::timeout(Duration::from_secs(15), async move {
+        for t in tasks {
+            t.await.unwrap();
+        }
+    })
+    .await
+    .expect("same-key insert_evict spam deadlocked");
+
+    assert_eq!(m.len(), 1, "same-key evict updates must keep len == 1");
+    assert!(m.get(&"shared".to_string()).is_some());
+
+    for i in 0..3u32 {
+        m.insert_evict(format!("k{i}"), i).unwrap();
+    }
+    assert_eq!(m.len(), 4);
+    m.insert_evict("overflow".to_string(), 99).unwrap();
+    assert_eq!(m.len(), 4, "eviction must swap one key, not grow past cap");
+}
+
+/// The victim picked for eviction gets deleted by a concurrent `remove`
+/// between the `order` pop and the `map.remove(&old)` check. The evict
+/// loop must skip the dead victim and terminate — neither spin forever
+/// nor report `Full` for a slot somebody else already freed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dash_mt_insert_evict_victim_removed_concurrently_terminates() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::Barrier;
+
+    const CAP: usize = 8;
+    const INSERTERS: usize = 4;
+    const PER_WORKER: usize = 100;
+
+    let m = Arc::new(BoundedDashMap::new(CAP));
+    let mut candidates: Vec<String> = Vec::new();
+    for i in 0..CAP {
+        let k = format!("seed-{i}");
+        m.insert(k.clone(), i).unwrap();
+        candidates.push(k);
+    }
+    for t in 0..INSERTERS {
+        for j in 0..PER_WORKER {
+            candidates.push(format!("n{t}-{j}"));
+        }
+    }
+
+    let barrier = Arc::new(Barrier::new(INSERTERS + 1));
+    let mut tasks = Vec::new();
+
+    // Remover: sweeps every candidate key over and over, deleting victims
+    // (and fresh inserts) right under the evicting inserters.
+    {
+        let (m, barrier, candidates) = (m.clone(), barrier.clone(), candidates.clone());
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            for _ in 0..50 {
+                for k in &candidates {
+                    m.remove(k);
+                }
+                tokio::task::yield_now().await;
+            }
+        }));
+    }
+
+    for t in 0..INSERTERS {
+        let (m, barrier) = (m.clone(), barrier.clone());
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            for j in 0..PER_WORKER {
+                m.insert_evict(format!("n{t}-{j}"), j).unwrap();
+            }
+        }));
+    }
+
+    tokio::time::timeout(Duration::from_secs(15), async move {
+        for t in tasks {
+            t.await.unwrap();
+        }
+    })
+    .await
+    .expect("insert_evict hung on a concurrently removed victim");
+
+    assert!(m.len() <= CAP, "len {} must not exceed cap {CAP}", m.len());
+    let present = candidates.iter().filter(|k| m.contains_key(*k)).count();
+    assert_eq!(
+        present,
+        m.len(),
+        "accounted len and actual keys in map must agree after concurrent removes"
+    );
+}
