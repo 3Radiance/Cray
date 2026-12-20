@@ -200,6 +200,28 @@ fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
     Ok(Box::new(l))
 }
 
+/// WRAP layer that puts a fake `ConnectRequest` into Cx and declares it in
+/// `provides()` — stands in for a real inbound protocol (vless/http-proxy)
+/// that parses the target out of the client stream.
+struct FakeCrProvider;
+impl Layer for FakeCrProvider {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn provides(&self) -> Vec<Key> {
+        vec![key::<ConnectRequest>()]
+    }
+    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            cx.put(ConnectRequest {
+                addr: "fake.example".into(),
+                port: 443,
+            });
+            Ok(Output::Stream(i.stream()?))
+        })
+    }
+}
+
 /// SOURCE dial layer requiring something nobody provides: a full chain with
 /// it on the outbound side must be rejected with the "outbound" label. If the
 /// outbound check in `check_requirements_and_stage_ports` is commented out,
@@ -249,6 +271,7 @@ fn reg() -> Registry {
     r.add("needyproto", |_, _| b(NeedyProto));
     r.add("needydial", |_, _| b(NeedyDial));
     r.add("secretprovider", |_, _| b(SecretProvider));
+    r.add("fakecr", |_, _| b(FakeCrProvider));
     r
 }
 
@@ -256,6 +279,7 @@ fn bcx(side: Side) -> BuildCx {
     BuildCx {
         side,
         chains: Default::default(),
+        reg: Default::default(),
     }
 }
 
@@ -309,6 +333,8 @@ async fn inbound_terminal_dials_through_outbound_stage() {
 [[inbound.layers]]
 type = "src"
 [[inbound.layers]]
+type = "fakecr"
+[[inbound.layers]]
 type = "term"
 [[outbound.layers]]
 type = "dst"
@@ -324,6 +350,8 @@ async fn last_outbound_proto_is_terminal_the_rest_are_dial_stages() {
     let toml = r#"
 [[inbound.layers]]
 type = "src"
+[[inbound.layers]]
+type = "fakecr"
 [[outbound.layers]]
 type = "dst"
 [[outbound.layers]]
@@ -340,6 +368,8 @@ async fn dial_stages_nest_from_last_listed_down_to_the_transport() {
     let toml = r#"
 [[inbound.layers]]
 type = "src"
+[[inbound.layers]]
+type = "fakecr"
 [[inbound.layers]]
 type = "term"
 [[outbound.layers]]
@@ -358,6 +388,8 @@ async fn head_stages_relays_upstream_to_the_last_proto() {
     let toml = r#"
 [[inbound.layers]]
 type = "src"
+[[inbound.layers]]
+type = "fakecr"
 [[inbound.layers]]
 type = "h1"
 [[inbound.layers]]
@@ -511,11 +543,15 @@ type = "needydial"
 
 #[test]
 fn outbound_requiring_connect_request_builds() {
-    // The engine hands `ConnectRequest` (the dial target) to the dial chain,
-    // so requiring it is legal: `dst` requires and provides it.
+    // `fakecr` in the head declares `provides: ConnectRequest`, so the dial
+    // layer's requirement is satisfied through `provided` — no seeding:
+    // without a provider in the head this build must fail (see
+    // `outbound_requires_missing_key_is_rejected` for the Secret analogue).
     let toml = r#"
 [[inbound.layers]]
 type = "src"
+[[inbound.layers]]
+type = "fakecr"
 [[inbound.layers]]
 type = "term"
 [[outbound.layers]]
@@ -553,24 +589,36 @@ fn leg_conf(kind: &str, layers: &[&str]) -> config::Chain {
         .unwrap()
 }
 
-fn leg_err(kind: &str, layers: &[&str]) -> String {
-    match Engine::build_leg(&leg_conf(kind, layers), &reg(), bcx) {
-        Ok(_) => panic!("expected a build error"),
-        Err(e) => format!("{e:#}"),
+#[test]
+fn outbound_leg_dial_requires_are_reported() {
+    // No inbound head here and nobody provides `Secret`: the outbound leg
+    // now builds and reports it in its `requires` instead of failing.
+    let eng =
+        Engine::build_leg(&leg_conf("outbound", &["needydial", "term"]), &reg(), bcx).unwrap();
+    match eng {
+        Engine::OutLeg { requires, .. } => {
+            assert!(
+                requires.contains(&key::<Secret>()),
+                "requires should contain Secret, got {requires:?}"
+            );
+        }
+        other => panic!("expected OutLeg, got {:?}", other.kind()),
     }
 }
 
 #[test]
-fn outbound_leg_dial_requires_are_checked() {
-    // No inbound head here, only the injected `ConnectRequest`: a dial layer
-    // requiring `Secret` must be rejected with the "outbound" label.
-    let e = leg_err("outbound", &["needydial", "term"]);
-    assert!(e.contains("outbound"), "{e}");
-    assert!(e.contains("requires") && e.contains("Secret"), "{e}");
-}
-
-#[test]
 fn outbound_leg_dial_requiring_connect_request_builds() {
-    // The dial target is injected for outbound legs too, so `dst` must build.
-    Engine::build_leg(&leg_conf("outbound", &["dst", "term"]), &reg(), bcx).unwrap();
+    // `dst` requires ConnectRequest and nobody in the leg provides it
+    // before it: it builds and reports ConnectRequest as an external
+    // requirement of the leg (the caller must put the dial target).
+    let eng = Engine::build_leg(&leg_conf("outbound", &["dst", "term"]), &reg(), bcx).unwrap();
+    match eng {
+        Engine::OutLeg { requires, .. } => {
+            assert!(
+                requires.contains(&key::<ConnectRequest>()),
+                "requires should contain ConnectRequest, got {requires:?}"
+            );
+        }
+        other => panic!("expected OutLeg, got {:?}", other.kind()),
+    }
 }

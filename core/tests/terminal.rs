@@ -131,6 +131,7 @@ fn bcx(side: Side) -> BuildCx {
     BuildCx {
         side,
         chains: Default::default(),
+        reg: Default::default(),
     }
 }
 
@@ -237,45 +238,76 @@ fn leg_conf(kind: &str, layers: &[&str]) -> ChainConf {
         .unwrap()
 }
 
-fn leg_err(kind: &str, layers: &[&str]) -> String {
-    match Engine::build_leg(&leg_conf(kind, layers), &reg(), bcx) {
-        Ok(_) => panic!("expected a build error"),
-        Err(e) => format!("{e:#}"),
+#[test]
+fn inbound_leg_terminal_requires_are_reported() {
+    // `src` provides nothing, so the terminal's `Secret` requirement is now
+    // reported in the leg's `requires` instead of failing the build.
+    let eng = Engine::build_leg(&leg_conf("inbound", &["src", "needyterm"]), &reg(), bcx).unwrap();
+    match eng {
+        Engine::InLeg { requires, .. } => {
+            assert!(
+                requires.contains(&key::<Secret>()),
+                "requires should contain Secret, got {requires:?}"
+            );
+        }
+        other => panic!("expected InLeg, got {:?}", other.kind()),
     }
 }
 
 #[test]
-fn inbound_leg_terminal_requires_are_checked() {
-    // `src` provides nothing, so a terminal requiring `Secret` must be
-    // rejected with the "terminal" label.
-    let e = leg_err("inbound", &["src", "needyterm"]);
-    assert!(e.contains("terminal"), "{e}");
-    assert!(e.contains("requires") && e.contains("Secret"), "{e}");
-}
-
-#[test]
 fn inbound_leg_terminal_requiring_dialer_builds() {
-    // The engine injects `Dialer` for the terminal, so this must build.
-    Engine::build_leg(&leg_conf("inbound", &["src", "dialerterm"]), &reg(), bcx).unwrap();
+    // For an inbound leg `Dialer` is external (the parent/router puts it),
+    // so it must be reported in `requires`; the leg still builds.
+    let eng = Engine::build_leg(&leg_conf("inbound", &["src", "dialerterm"]), &reg(), bcx).unwrap();
+    match eng {
+        Engine::InLeg { requires, .. } => {
+            assert!(
+                requires.contains(&key::<Dialer>()),
+                "requires should contain Dialer, got {requires:?}"
+            );
+        }
+        other => panic!("expected InLeg, got {:?}", other.kind()),
+    }
 }
 
 #[test]
-fn outbound_leg_terminal_requires_are_checked() {
-    // `fakedial` provides nothing and there is no inbound head, so a terminal
-    // requiring `Secret` must be rejected with the "terminal" label.
-    let e = leg_err("outbound", &["fakedial", "needyterm"]);
-    assert!(e.contains("terminal"), "{e}");
-    assert!(e.contains("requires") && e.contains("Secret"), "{e}");
+fn outbound_leg_terminal_requires_are_reported() {
+    // `fakedial` provides nothing and there is no inbound head, so the
+    // terminal's `Secret` requirement is reported in `requires`.
+    let eng = Engine::build_leg(
+        &leg_conf("outbound", &["fakedial", "needyterm"]),
+        &reg(),
+        bcx,
+    )
+    .unwrap();
+    match eng {
+        Engine::OutLeg { requires, .. } => {
+            assert!(
+                requires.contains(&key::<Secret>()),
+                "requires should contain Secret, got {requires:?}"
+            );
+        }
+        other => panic!("expected OutLeg, got {:?}", other.kind()),
+    }
 }
 
 #[test]
 fn outbound_leg_terminal_requiring_dialer_builds() {
-    // Even with an empty provided set the engine injects `Dialer` for the
-    // terminal, so this must build.
-    Engine::build_leg(
+    // For an outbound leg `Dialer` is internal (the leg builds its own
+    // dialer), so it must NOT be reported as an external requirement.
+    let eng = Engine::build_leg(
         &leg_conf("outbound", &["fakedial", "dialerterm"]),
         &reg(),
         bcx,
     )
     .unwrap();
+    match eng {
+        Engine::OutLeg { requires, .. } => {
+            assert!(
+                !requires.contains(&key::<Dialer>()),
+                "Dialer is internal to an outbound leg, got {requires:?}"
+            );
+        }
+        other => panic!("expected OutLeg, got {:?}", other.kind()),
+    }
 }

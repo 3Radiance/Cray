@@ -1,8 +1,7 @@
 use anyhow::Result;
 use cray_core::config::{Chain as ChainConf, ChainConfig};
 use cray_core::*;
-use dashmap::DashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
@@ -29,17 +28,16 @@ fn bcx(side: Side) -> BuildCx {
     BuildCx {
         side,
         chains: Default::default(),
+        reg: Default::default(),
     }
 }
 
-fn chains_with(tag: &str, eng: Arc<Engine>) -> Arc<DashMap<String, Slot>> {
-    let m = Arc::new(DashMap::new());
-    let slot = Arc::new(OnceLock::new());
-    slot.set(eng)
-        .map_err(|_| "slot already set")
-        .expect("slot set");
-    m.insert(tag.to_owned(), slot);
-    m
+fn bcx_for(side: Side, tag: &str, conf: ChainConf) -> BuildCx {
+    BuildCx {
+        side,
+        chains: std::collections::HashMap::from([(tag.to_owned(), conf)]),
+        reg: reg(),
+    }
 }
 
 struct OneShot(Option<BoxedStream>);
@@ -196,6 +194,91 @@ impl Layer for BadTerm {
     }
 }
 
+/// SOURCE dial layer requiring the dial target, like tcp without addr.
+struct CrDial;
+impl Layer for CrDial {
+    fn ports(&self) -> Ports {
+        Ports::SOURCE
+    }
+    fn requires(&self) -> Vec<Key> {
+        vec![key::<ConnectRequest>()]
+    }
+    fn call<'a>(&'a self, _i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let addr = cx
+                .get::<ConnectRequest>()
+                .ok_or_else(|| anyhow::anyhow!("no ConnectRequest in Cx"))?
+                .addr
+                .clone();
+            let (a, mut b) = duplex(64);
+            tokio::spawn(async move {
+                let _ = b.write_all(addr.as_bytes()).await;
+                let _ = b.shutdown().await;
+            });
+            Ok(Output::Stream(Box::pin(a)))
+        })
+    }
+}
+
+/// WRAP layer requiring `ConnectRequest`, for inbound legs.
+struct CrWrap;
+impl Layer for CrWrap {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn requires(&self) -> Vec<Key> {
+        vec![key::<ConnectRequest>()]
+    }
+    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            if cx.get::<ConnectRequest>().is_none() {
+                anyhow::bail!("no ConnectRequest in Cx");
+            }
+            Ok(Output::Stream(i.stream()?))
+        })
+    }
+}
+
+/// WRAP layer putting a fake `ConnectRequest` and declaring it — stands in
+/// for a real inbound protocol (vless/http-proxy) in the main head.
+struct FakeCr;
+impl Layer for FakeCr {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn provides(&self) -> Vec<Key> {
+        vec![key::<ConnectRequest>()]
+    }
+    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            cx.put(ConnectRequest {
+                addr: "fake.example".into(),
+                port: 443,
+            });
+            Ok(Output::Stream(i.stream()?))
+        })
+    }
+}
+
+/// WRAP layer declaring `Dialer` — an inbound leg's terminal/stages need it
+/// from the parent (router puts the real one at runtime; build-only here).
+struct DialerProv;
+impl Layer for DialerProv {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn provides(&self) -> Vec<Key> {
+        vec![key::<Dialer>()]
+    }
+    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let (a, _b) = duplex(64);
+            cx.put(Dialer::Once(Arc::new(Mutex::new(Some(Box::pin(a))))));
+            Ok(Output::Stream(i.stream()?))
+        })
+    }
+}
+
 fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
     Ok(Box::new(l))
 }
@@ -209,6 +292,10 @@ fn reg() -> Registry {
     r.add("outterm", |_, _| b(OutTerm));
     r.add("badterm", |_, _| b(BadTerm));
     r.add("router", cray_layers::router::build);
+    r.add("crdial", |_, _| b(CrDial));
+    r.add("crwrap", |_, _| b(CrWrap));
+    r.add("fakecr", |_, _| b(FakeCr));
+    r.add("dialerprov", |_, _| b(DialerProv));
     r
 }
 
@@ -343,16 +430,10 @@ async fn outbound_leg_dials_through_own_dialer() {
 async fn router_inbound_spawns_leg_with_parent_dialer() {
     let _g = lock_mu_async().await;
     clear_state();
-    let leg =
-        Arc::new(Engine::build_leg(&inbound_conf(&["pass", "legterm"]), &reg(), bcx).unwrap());
-
     let params: toml::Table = "tag = \"leg-in\"".parse().unwrap();
     let router = cray_layers::router::build(
         &params,
-        &BuildCx {
-            side: Side::Inbound,
-            chains: chains_with("leg-in", leg),
-        },
+        &bcx_for(Side::Inbound, "leg-in", inbound_conf(&["pass", "legterm"])),
     )
     .unwrap();
 
@@ -380,16 +461,14 @@ async fn router_inbound_spawns_leg_with_parent_dialer() {
 async fn router_outbound_returns_leg_stream() {
     let _g = lock_mu_async().await;
     clear_state();
-    let leg =
-        Arc::new(Engine::build_leg(&outbound_conf(&["fakedial", "outterm"]), &reg(), bcx).unwrap());
-
     let params: toml::Table = "tag = \"leg-out\"".parse().unwrap();
     let router = cray_layers::router::build(
         &params,
-        &BuildCx {
-            side: Side::Outbound,
-            chains: chains_with("leg-out", leg),
-        },
+        &bcx_for(
+            Side::Outbound,
+            "leg-out",
+            outbound_conf(&["fakedial", "outterm"]),
+        ),
     )
     .unwrap();
 
@@ -414,4 +493,158 @@ async fn router_outbound_returns_leg_stream() {
     stream.read_to_end(&mut buf).await.unwrap();
     assert_eq!(buf, b"example.com");
     wait_for_log("out|example.com").await;
+}
+
+// --- main chain: router forwards leg requires ------------------------------
+
+fn build_main(toml: &str) -> Result<Arc<Engine>> {
+    let cfg = AppConfig::parse(toml).unwrap();
+    build_chains(&cfg, &reg())
+}
+
+fn build_main_err(toml: &str) -> String {
+    match build_main(toml) {
+        Ok(_) => panic!("expected a build error"),
+        Err(e) => format!("{e:#}"),
+    }
+}
+
+#[test]
+fn main_outbound_router_leg_needs_connect_request_and_nobody_puts_it() {
+    let _g = lock_mu();
+    // The outbound leg's dial layer requires ConnectRequest and nobody in
+    // main provides it: router forwards the leg's requires, so the main
+    // build must reject it at the outbound check.
+    let toml = r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "legterm"
+[[chains.outbound.layers]]
+type = "fakedial"
+[[chains.outbound.layers]]
+type = "router"
+tag = "outcr"
+
+[[chains]]
+name = "outleg"
+tag = "outcr"
+[[chains.outbound.layers]]
+type = "crdial"
+[[chains.outbound.layers]]
+type = "outterm"
+"#;
+    let e = build_main_err(toml);
+    assert!(e.contains("router"), "{e}");
+    assert!(
+        e.contains("requires") && e.contains("ConnectRequest"),
+        "{e}"
+    );
+}
+
+#[test]
+fn main_outbound_router_leg_with_head_provider_builds() {
+    let _g = lock_mu();
+    // Same leg, but `fakecr` in the inbound head declares
+    // `provides: ConnectRequest`, satisfying the router's forwarded
+    // requirement through the head-provided set.
+    let toml = r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "fakecr"
+[[chains.inbound.layers]]
+type = "legterm"
+[[chains.outbound.layers]]
+type = "fakedial"
+[[chains.outbound.layers]]
+type = "router"
+tag = "outcr"
+
+[[chains]]
+name = "outleg"
+tag = "outcr"
+[[chains.outbound.layers]]
+type = "crdial"
+[[chains.outbound.layers]]
+type = "outterm"
+"#;
+    build_main(toml).unwrap();
+}
+
+#[test]
+fn main_inbound_router_leg_needs_connect_request_and_nobody_puts_it() {
+    let _g = lock_mu();
+    // Mirror image on the inbound side: the inbound leg's wrap requires
+    // ConnectRequest, main head provides nothing -> build must fail at
+    // the router layer in the inbound head check.
+    let toml = r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "router"
+tag = "incr"
+[[chains.inbound.layers]]
+type = "legterm"
+[[chains.outbound.layers]]
+type = "fakedial"
+
+[[chains]]
+name = "inleg"
+tag = "incr"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "crwrap"
+[[chains.inbound.layers]]
+type = "legterm"
+"#;
+    let e = build_main_err(toml);
+    assert!(e.contains("router"), "{e}");
+    assert!(
+        e.contains("requires") && e.contains("ConnectRequest"),
+        "{e}"
+    );
+}
+
+#[test]
+fn main_inbound_router_leg_with_head_providers_builds() {
+    let _g = lock_mu();
+    // Same inbound leg, but the head now provides both keys the leg
+    // reported: ConnectRequest (fakecr) and Dialer (dialerprov — an
+    // inbound leg's terminal needs it from the parent).
+    let toml = r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "fakecr"
+[[chains.inbound.layers]]
+type = "dialerprov"
+[[chains.inbound.layers]]
+type = "router"
+tag = "incr"
+[[chains.inbound.layers]]
+type = "legterm"
+[[chains.outbound.layers]]
+type = "fakedial"
+
+[[chains]]
+name = "inleg"
+tag = "incr"
+[[chains.inbound.layers]]
+type = "src"
+[[chains.inbound.layers]]
+type = "crwrap"
+[[chains.inbound.layers]]
+type = "legterm"
+"#;
+    build_main(toml).unwrap();
 }

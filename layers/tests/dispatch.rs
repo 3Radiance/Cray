@@ -144,8 +144,10 @@ type = "fakedial"
 #[test]
 fn nested_dispatch_forward_reference_builds() {
     let _g = lock_mu();
-    // "first" is built before "second" exists as an engine; the build must
-    // pass on the reserved tag alone (lazy runtime resolution).
+    // "first" is declared before "second" in the config, and it is an
+    // inbound leg, not a full chain: dispatch accepts any chain kind, and
+    // the forward reference resolves because all tagged confs are collected
+    // into the tag map before main is built.
     let cfg = AppConfig::parse(&nested_ok()).unwrap();
     build_chains(&cfg, &reg()).unwrap();
 }
@@ -222,7 +224,7 @@ type = "fakedial"
 "#;
     let cfg = AppConfig::parse(toml).unwrap();
     let e = build_err(&cfg, &reg());
-    assert!(e.contains("dont found"), "{e}");
+    assert!(e.contains("not found"), "{e}");
 }
 
 #[test]

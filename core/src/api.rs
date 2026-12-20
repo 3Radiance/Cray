@@ -1,7 +1,10 @@
+use crate::Engine;
+use crate::config::Chain as ChainConf;
 use crate::cx::{Cx, Key};
-use crate::engine::Slot;
-use anyhow::{Result, bail};
-use dashmap::DashMap;
+use crate::engine::EngineKind;
+use crate::registry::Registry;
+use anyhow::{Result, anyhow, bail};
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -88,7 +91,133 @@ pub enum Side {
 #[derive(Clone)]
 pub struct BuildCx {
     pub side: Side,
-    pub chains: Arc<DashMap<String, Slot>>,
+    pub chains: HashMap<String, ChainConf>,
+    pub reg: Registry,
+}
+
+impl BuildCx {
+    pub fn built(&self, tag: String) -> Result<Arc<Engine>> {
+        let conf = self
+            .chains
+            .get(&tag)
+            .ok_or_else(|| anyhow!("chain tag '{tag}' not found"))?;
+
+        let bcx = |side| BuildCx {
+            side,
+            chains: self.chains.clone(),
+            reg: self.reg.clone(),
+        };
+        Ok(Arc::new(Engine::build(&conf, &self.reg, &bcx)?))
+    }
+
+    pub fn built_full(&self, tag: String) -> Result<Arc<Engine>> {
+        let conf = self
+            .chains
+            .get(&tag)
+            .ok_or_else(|| anyhow!("chain tag '{tag}' not found"))?;
+
+        let bcx = |side| BuildCx {
+            side,
+            chains: self.chains.clone(),
+            reg: self.reg.clone(),
+        };
+        let eng = Engine::build(&conf, &self.reg, &bcx)?;
+        if eng.kind() != EngineKind::Full {
+            bail!(
+                "chain tag '{tag}' points to a {:?} chain, expected a full chain",
+                eng.kind()
+            );
+        }
+        Ok(Arc::new(eng))
+    }
+
+    pub fn built_in_leg(&self, tag: String) -> Result<Arc<Engine>> {
+        let conf = self
+            .chains
+            .get(&tag)
+            .ok_or_else(|| anyhow!("chain tag '{tag}' not found"))?;
+
+        let bcx = |side| BuildCx {
+            side,
+            chains: self.chains.clone(),
+            reg: self.reg.clone(),
+        };
+        let eng = Engine::build_leg(&conf, &self.reg, &bcx)?;
+        if eng.kind() != EngineKind::InLeg {
+            bail!(
+                "chain tag '{tag}' points to a {:?} chain, expected an {:?} chain",
+                eng.kind(),
+                EngineKind::InLeg
+            );
+        }
+        Ok(Arc::new(eng))
+    }
+
+    pub fn built_out_leg(&self, tag: String) -> Result<Arc<Engine>> {
+        let conf = self
+            .chains
+            .get(&tag)
+            .ok_or_else(|| anyhow!("chain tag '{tag}' not found"))?;
+
+        let bcx = |side| BuildCx {
+            side,
+            chains: self.chains.clone(),
+            reg: self.reg.clone(),
+        };
+        let eng = Engine::build_leg(&conf, &self.reg, &bcx)?;
+        if eng.kind() != EngineKind::OutLeg {
+            bail!(
+                "chain tag '{tag}' points to a {:?} chain, expected an {:?} chain",
+                eng.kind(),
+                EngineKind::OutLeg
+            );
+        }
+        Ok(Arc::new(eng))
+    }
+
+    pub fn built_in_branch(&self, tag: String) -> Result<Arc<Engine>> {
+        let conf = self
+            .chains
+            .get(&tag)
+            .ok_or_else(|| anyhow!("chain tag '{tag}' not found"))?;
+
+        let bcx = |side| BuildCx {
+            side,
+            chains: self.chains.clone(),
+            reg: self.reg.clone(),
+        };
+        let eng = Engine::build_branch(&conf, &self.reg, &bcx)?;
+        if eng.kind() != EngineKind::InBranch {
+            bail!(
+                "chain tag '{tag}' points to a {:?} chain, expected an {:?} chain",
+                eng.kind(),
+                EngineKind::InBranch
+            );
+        }
+        Ok(Arc::new(eng))
+    }
+
+    pub fn built_out_branch(&self, tag: String) -> Result<Arc<Engine>> {
+        let conf = self
+            .chains
+            .get(&tag)
+            .ok_or_else(|| anyhow!("chain tag '{tag}' not found"))?;
+
+        let bcx = |side| BuildCx {
+            side,
+            chains: self.chains.clone(),
+            reg: self.reg.clone(),
+        };
+        let eng = Engine::build_branch(&conf, &self.reg, &bcx)?;
+        if eng.kind() != EngineKind::OutBranch {
+            bail!(
+                "chain tag '{tag}' points to a {:?} chain, expected an {:?} chain",
+                eng.kind(),
+                EngineKind::OutBranch
+            );
+        }
+        Ok(Arc::new(eng))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

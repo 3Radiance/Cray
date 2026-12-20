@@ -108,6 +108,28 @@ fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
     Ok(Box::new(l))
 }
 
+/// WRAP layer putting a fake `ConnectRequest` into Cx and declaring it —
+/// stands in for a real inbound protocol (vless/http-proxy) that parses
+/// the target out of the client stream.
+struct FakeCrProvider;
+impl Layer for FakeCrProvider {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn provides(&self) -> Vec<Key> {
+        vec![key::<ConnectRequest>()]
+    }
+    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            cx.put(ConnectRequest {
+                addr: "fake.example".into(),
+                port: 443,
+            });
+            Ok(Output::Stream(i.stream()?))
+        })
+    }
+}
+
 // --- init layers -----------------------------------------------------------
 
 /// Payload the init layer leaves in the cx for downstream layers: the tag of
@@ -218,6 +240,7 @@ fn reg() -> Registry {
     });
     r.add("reader", |_, _| b(Reader));
     r.add("fakedial", |_, _| b(FakeDial));
+    r.add("fakecr", |_, _| b(FakeCrProvider));
     r.add("initterm", |_, _| b(InitTerm));
     r
 }
@@ -239,6 +262,7 @@ fn bcx(side: Side) -> BuildCx {
     BuildCx {
         side,
         chains: Default::default(),
+        reg: Default::default(),
     }
 }
 
@@ -358,6 +382,8 @@ const GOOD: &str = r#"
 [[inbound.layers]]
 type = "src"
 [[inbound.layers]]
+type = "fakecr"
+[[inbound.layers]]
 type = "wrap"
 [[inbound.layers]]
 type = "term"
@@ -446,8 +472,18 @@ impl Layer for Needy {
 fn missing_requires_is_rejected() {
     let mut r = reg();
     r.add("needy", |_, _| b(Needy));
-    let toml = GOOD.replace("type = \"wrap\"", "type = \"needy\"");
-    let e = build_one_err(&toml, &r);
+    // No fakecr here on purpose: nobody provides ConnectRequest.
+    let toml = r#"
+[[inbound.layers]]
+type = "src"
+[[inbound.layers]]
+type = "needy"
+[[inbound.layers]]
+type = "term"
+[[outbound.layers]]
+type = "dst"
+"#;
+    let e = build_one_err(toml, &r);
     assert!(
         e.contains("requires") && e.contains("ConnectRequest"),
         "{e}"

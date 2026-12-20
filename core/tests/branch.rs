@@ -187,6 +187,7 @@ fn bcx(side: Side) -> BuildCx {
     BuildCx {
         side,
         chains: Default::default(),
+        reg: Default::default(),
     }
 }
 
@@ -264,16 +265,54 @@ fn branch_with_protos_is_rejected() {
 }
 
 #[test]
-fn branch_requires_are_checked() {
+fn branch_requires_are_reported_not_rejected() {
     let _g = lock_mu();
     // needy takes a Stream (fine as first layer) but requires Secret,
-    // which no branch layer provides and the runtime seed lacks
-    let e = err(Engine::build_branch(
-        &inbound_branch(&["needy"]),
-        &reg(),
-        bcx,
-    ));
-    assert!(e.contains("requires") && e.contains("Secret"), "{e}");
+    // which no branch layer provides: the branch now builds and reports
+    // the unsatisfied key in its `requires` instead of failing the build.
+    let eng = Engine::build_branch(&inbound_branch(&["needy"]), &reg(), bcx).unwrap();
+    match eng {
+        Engine::InBranch {
+            requires, provided, ..
+        } => {
+            assert_eq!(requires, vec![key::<Secret>()]);
+            assert!(provided.is_empty(), "{provided:?}");
+        }
+        other => panic!("expected InBranch, got {:?}", other.kind()),
+    }
+}
+
+#[test]
+fn branch_requires_satisfied_earlier_are_not_reported() {
+    let _g = lock_mu();
+    let eng = Engine::build_branch(&inbound_branch(&["putsecret", "needy"]), &reg(), bcx).unwrap();
+    match eng {
+        Engine::InBranch {
+            requires, provided, ..
+        } => {
+            assert!(requires.is_empty(), "{requires:?}");
+            assert_eq!(provided, vec![key::<Secret>()]);
+        }
+        other => panic!("expected InBranch, got {:?}", other.kind()),
+    }
+}
+
+#[test]
+fn branch_later_provider_nets_earlier_need() {
+    let _g = lock_mu();
+    // Branch semantics are order-insensitive netting: a provider anywhere
+    // in the branch removes the key from `requires`, and everything put
+    // lands in `provided` (Cx never deletes).
+    let eng = Engine::build_branch(&inbound_branch(&["needy", "putsecret"]), &reg(), bcx).unwrap();
+    match eng {
+        Engine::InBranch {
+            requires, provided, ..
+        } => {
+            assert!(requires.is_empty(), "{requires:?}");
+            assert_eq!(provided, vec![key::<Secret>()]);
+        }
+        other => panic!("expected InBranch, got {:?}", other.kind()),
+    }
 }
 
 #[tokio::test]

@@ -1,8 +1,9 @@
 use crate::submit_layer;
-use anyhow::{Result, anyhow, bail};
-use cray_core::log_tag;
-use cray_core::{BoxFuture, BuildCx, Cx, Dialer, Input, Layer, Output, Ports, Side, Slot};
+use anyhow::{Result, anyhow};
+use cray_core::{BoxFuture, BuildCx, Cx, Dialer, Input, Key, Layer, Output, Ports, Side};
+use cray_core::{Engine, log_tag};
 use serde::Deserialize;
+use std::sync::Arc;
 
 submit_layer!("router", build);
 
@@ -14,7 +15,7 @@ struct RouterCfg {
 
 struct Router {
     side: Side,
-    eng: Slot,
+    eng: Arc<Engine>,
     tag: String,
 }
 
@@ -23,15 +24,19 @@ impl Layer for Router {
         Ports::WRAP
     }
 
+    fn requires(&self) -> Vec<Key> {
+        self.eng.requires()
+    }
+
+    fn provides(&self) -> Vec<Key> {
+        self.eng.provided()
+    }
+
     fn call<'a>(&'a self, input: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
         Box::pin(async move {
             match self.side {
                 Side::Inbound => {
-                    let eng = self
-                        .eng
-                        .get()
-                        .cloned()
-                        .ok_or_else(|| anyhow!("engine '{}' not ready", self.tag))?;
+                    let eng = self.eng.clone();
                     let dialer: &Dialer = cx
                         .get::<Dialer>()
                         .ok_or_else(|| anyhow!("no Dialer in Cx"))?;
@@ -50,11 +55,7 @@ impl Layer for Router {
                     Ok(Output::Consumed)
                 }
                 Side::Outbound => {
-                    let eng = self
-                        .eng
-                        .get()
-                        .cloned()
-                        .ok_or_else(|| anyhow!("engine '{}' not ready", self.tag))?;
+                    let eng = self.eng.clone();
                     let (a, b) = tokio::io::duplex(32 * 1024);
                     let inp = Input::Stream(Box::pin(b));
                     let cx = cx.clone();
@@ -75,13 +76,10 @@ impl Layer for Router {
 pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     let cfg: RouterCfg = params.clone().try_into()?;
 
-    if let Some(eng) = bcx.chains.get(&cfg.tag.to_lowercase()) {
-        Ok(Box::new(Router {
-            side: bcx.side,
-            eng: eng.clone(),
-            tag: cfg.tag,
-        }))
-    } else {
-        bail!("tag {} dont found", cfg.tag)
-    }
+    let eng = { bcx.built(cfg.tag.to_lowercase())? };
+    Ok(Box::new(Router {
+        side: bcx.side,
+        eng: eng.clone(),
+        tag: cfg.tag,
+    }))
 }

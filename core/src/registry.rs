@@ -1,7 +1,7 @@
 use crate::api::Factory;
 use std::collections::HashMap;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Registry(HashMap<&'static str, Factory>);
 
 impl Registry {

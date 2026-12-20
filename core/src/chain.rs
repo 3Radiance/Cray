@@ -171,3 +171,36 @@ pub(crate) fn check_requires(
     }
     Ok(())
 }
+
+pub(crate) fn check_requires_leg(entries: &[Entry], provided: &mut HashSet<Key>) -> Vec<Key> {
+    let mut requires: HashSet<Key> = HashSet::new();
+    for e in entries {
+        for k in e.layer.requires() {
+            if !provided.contains(&k) {
+                requires.insert(k);
+            }
+        }
+        provided.extend(e.layer.provides());
+    }
+    requires.into_iter().collect()
+}
+
+pub(crate) fn check_requires_branch(entries: &[Entry]) -> (Vec<Key>, Vec<Key>) {
+    let mut requires: HashSet<Key> = HashSet::new();
+    let mut provided: HashSet<Key> = HashSet::new();
+    for e in entries {
+        for k in e.layer.requires() {
+            if !provided.contains(&k) {
+                requires.insert(k);
+            }
+        }
+        for k in e.layer.provides() {
+            requires.remove(&k);
+            provided.insert(k);
+        }
+    }
+    (
+        requires.into_iter().collect(),
+        provided.into_iter().collect(),
+    )
+}

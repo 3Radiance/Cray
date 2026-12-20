@@ -21,7 +21,6 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -277,10 +276,10 @@ headers = "{}"
 
     let mut reg = Registry::new();
     cray_layers::register(&mut reg);
-    let chains = Arc::new(dashmap::DashMap::new());
     let eng = Engine::build_branch(&chain, &reg, |side: Side| BuildCx {
         side,
-        chains: chains.clone(),
+        chains: Default::default(),
+        reg: reg.clone(),
     })
     .context("build branch")?;
 

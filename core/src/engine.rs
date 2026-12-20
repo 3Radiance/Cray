@@ -1,7 +1,7 @@
-use crate::api::{BoxFuture, BuildCx, ConnectRequest, Input, Output, Port, Side};
+use crate::api::{BoxFuture, BuildCx, Input, Output, Port, Side};
 use crate::chain::{
     Chain, Entry, build_entries, check_links, check_links_branch, check_links_leg, check_requires,
-    feeds, last_stream_giver,
+    check_requires_branch, check_requires_leg, feeds, last_stream_giver,
 };
 use crate::config::{AppConfig, Chain as ChainConf};
 use crate::cx::{Cx, Key, key};
@@ -10,15 +10,13 @@ use crate::dial::Dialer;
 use crate::log_tag;
 use crate::registry::Registry;
 use anyhow::{Ok, Result, anyhow, bail, ensure};
-use dashmap::DashMap;
+use std::collections::HashMap;
 use std::{
     collections::HashSet,
     future::Future,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::Duration,
 };
-
-pub type Slot = Arc<OnceLock<Arc<Engine>>>;
 
 pub enum Engine {
     Full {
@@ -31,19 +29,26 @@ pub enum Engine {
         head: Arc<Chain>,
         head_stages: Vec<Arc<Entry>>,
         terminal: Entry,
+        requires: Vec<Key>,
     },
     OutLeg {
         terminal: Entry,
         dialer: Dialer,
+        requires: Vec<Key>,
     },
     InBranch {
         branch: Arc<Chain>,
+        requires: Vec<Key>,
+        provided: Vec<Key>,
     },
     OutBranch {
         branch: Arc<Chain>,
+        requires: Vec<Key>,
+        provided: Vec<Key>,
     },
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub enum EngineKind {
     Full,
     InLeg,
@@ -89,13 +94,7 @@ impl Engine {
         check_inbound_handoff(&head, &head_protos, &terminal)?;
         check_dial_gives_single(&dial)?;
 
-        check_requirements_and_stage_ports(
-            Some(&head),
-            Some(&head_protos),
-            Some(&dial),
-            Some(&dial_protos),
-            &terminal,
-        )?;
+        check_requirements_and_stage_ports(&head, &head_protos, &dial, &dial_protos, &terminal)?;
 
         let dialer = make_dialer(dial, dial_protos)?;
 
@@ -123,7 +122,7 @@ impl Engine {
 
             check_links_leg(&head, "inbound")?;
             check_inbound_handoff(&head, &head_protos, &terminal)?;
-            check_requirements_and_stage_ports(
+            let req = check_requirements_and_stage_port_legs(
                 Some(&head),
                 Some(&head_protos),
                 None,
@@ -135,6 +134,7 @@ impl Engine {
                 head: Arc::new(Chain { entries: head }),
                 head_stages: head_protos.into_iter().map(Arc::new).collect(),
                 terminal,
+                requires: req,
             });
         }
 
@@ -150,7 +150,7 @@ impl Engine {
             check_links_leg(&dial, "outbound")?;
             check_dial_gives_single(&dial)?;
 
-            check_requirements_and_stage_ports(
+            let req = check_requirements_and_stage_port_legs(
                 None,
                 None,
                 Some(&dial),
@@ -160,7 +160,11 @@ impl Engine {
 
             let dialer = make_dialer(dial, dial_protos)?;
 
-            return Ok(Engine::OutLeg { terminal, dialer });
+            return Ok(Engine::OutLeg {
+                terminal,
+                dialer,
+                requires: req,
+            });
         }
 
         Err(anyhow!(
@@ -184,7 +188,7 @@ impl Engine {
                 )
             }
             check_links_branch(&head, "inbound")?;
-            check_requires_branch(&head, "inbound")?;
+            let (req, prov) = check_requires_branch(&head);
             for e in &head {
                 ensure!(
                     matches!(e.layer.ports().gives, Port::Stream | Port::Datagram),
@@ -194,6 +198,8 @@ impl Engine {
             }
             return Ok(Engine::InBranch {
                 branch: Arc::new(Chain { entries: head }),
+                requires: req,
+                provided: prov,
             });
         }
         if let Some(out) = &cfg.outbound {
@@ -206,7 +212,7 @@ impl Engine {
                 )
             }
             check_links_branch(&dial, "outbound")?;
-            check_requires_branch(&dial, "outbound")?;
+            let (req, prov) = check_requires_branch(&dial);
             for e in &dial {
                 ensure!(
                     matches!(e.layer.ports().gives, Port::Stream | Port::Datagram),
@@ -216,6 +222,8 @@ impl Engine {
             }
             return Ok(Engine::OutBranch {
                 branch: Arc::new(Chain { entries: dial }),
+                requires: req,
+                provided: prov,
             });
         }
 
@@ -228,8 +236,8 @@ impl Engine {
     pub async fn apply(&self, mut cx: &mut Cx, input: Input) -> Result<Input> {
         let branch = {
             match self {
-                Engine::InBranch { branch } => branch,
-                Engine::OutBranch { branch } => branch,
+                Engine::InBranch { branch, .. } => branch,
+                Engine::OutBranch { branch, .. } => branch,
                 _ => bail!("apply is only supported for branch engines"),
             }
         };
@@ -251,7 +259,7 @@ impl Engine {
 
     pub async fn apply_in(&self, mut cx: &mut Cx, input: Input) -> Result<Input> {
         match self {
-            Engine::InBranch { branch } => {
+            Engine::InBranch { branch, .. } => {
                 let mut input = input;
                 for e in &branch.entries {
                     log_tag!(debug, "BRANCH", "calling layer: {}", e.name);
@@ -277,7 +285,7 @@ impl Engine {
 
     pub async fn apply_out(&self, mut cx: &mut Cx, input: Input) -> Result<Input> {
         match self {
-            Engine::OutBranch { branch } => {
+            Engine::OutBranch { branch, .. } => {
                 let mut input = input;
                 for e in &branch.entries {
                     log_tag!(debug, "BRANCH", "calling layer: {}", e.name);
@@ -311,6 +319,26 @@ impl Engine {
         }
     }
 
+    pub fn requires(&self) -> Vec<Key> {
+        match &self {
+            Engine::Full { .. } => Vec::new(),
+            Engine::InLeg { requires, .. } => requires.clone(),
+            Engine::OutLeg { requires, .. } => requires.clone(),
+            Engine::InBranch { requires, .. } => requires.clone(),
+            Engine::OutBranch { requires, .. } => requires.clone(),
+        }
+    }
+
+    pub fn provided(&self) -> Vec<Key> {
+        match &self {
+            Engine::Full { .. } => Vec::new(),
+            Engine::InLeg { .. } => Vec::new(),
+            Engine::OutLeg { .. } => Vec::new(),
+            Engine::InBranch { provided, .. } => provided.clone(),
+            Engine::OutBranch { provided, .. } => provided.clone(),
+        }
+    }
+
     pub async fn run(self: Arc<Self>, input: Input, cx: &Cx) -> Result<()> {
         drive(self, 0, input, cx.clone()).await
     }
@@ -335,11 +363,7 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
         bail!("The main chain must have both inbound and outbound");
     }
 
-    let chains: Arc<DashMap<String, Slot>> = Arc::new(DashMap::new());
-    let bcx = |side| BuildCx {
-        side,
-        chains: chains.clone(),
-    };
+    let mut chains: HashMap<String, ChainConf> = HashMap::new();
     for chain in &cfg.chains {
         if chain.name.eq_ignore_ascii_case("main") {
             continue;
@@ -350,28 +374,16 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
             if chains.contains_key(&key) {
                 bail!("duplicate tag '{tag}'");
             }
-            chains.insert(key, Arc::new(OnceLock::new()));
+            chains.insert(key, chain.clone());
         } else {
             bail!("Chain: {}, need tag", chain.name)
         }
     }
-
-    for chain in cfg.chains.iter().filter(|c| !is_main(c)) {
-        let tag = chain.tag.as_ref().expect("checked above");
-        let eng = Engine::build(chain, reg, bcx)?;
-        log_tag!(
-            info,
-            "CHAIN",
-            "registered '{}' with tag '{}'",
-            chain.name,
-            tag
-        );
-        chains
-            .get(&tag.to_lowercase())
-            .ok_or_else(|| anyhow!("Failed get tag '{tag}'"))?
-            .set(Arc::new(eng))
-            .map_err(|_| anyhow!("tag '{tag}' set failed"))?;
-    }
+    let bcx = |side| BuildCx {
+        side,
+        chains: chains.clone(),
+        reg: reg.clone(),
+    };
 
     let main_built = Engine::build(main, reg, bcx)?;
     log_tag!(
@@ -483,17 +495,15 @@ fn check_dial_gives_single(dial: &[Entry]) -> Result<()> {
 }
 
 fn check_requirements_and_stage_ports(
-    head: Option<&[Entry]>,
-    head_protos: Option<&[Entry]>,
-    dial: Option<&[Entry]>,
-    dial_protos: Option<&[Entry]>,
+    head: &[Entry],
+    head_protos: &[Entry],
+    dial: &[Entry],
+    dial_protos: &[Entry],
     terminal: &Entry,
 ) -> Result<()> {
     let mut provided: HashSet<Key> = HashSet::new();
-    if let Some(head) = head {
-        check_requires(head, &mut provided, "inbound")?;
-        provided.extend(terminal.layer.provides());
-    }
+
+    check_requires(head, &mut provided, "inbound")?;
 
     let mut term_env = provided.clone();
     term_env.insert(key::<Dialer>());
@@ -501,7 +511,41 @@ fn check_requirements_and_stage_ports(
 
     let mut stage_env = provided.clone();
     stage_env.insert(key::<Dialer>());
-    stage_env.insert(key::<ConnectRequest>());
+    let iter = head_protos.into_iter().chain(dial_protos.into_iter());
+    for s in iter {
+        ensure!(
+            matches!(s.layer.ports().takes, Port::Stream | Port::Datagram),
+            "stage '{}' must take a stream or datagram",
+            s.name
+        );
+        check_requires(std::slice::from_ref(s), &mut stage_env.clone(), "stage")?;
+    }
+
+    let mut dial_provided = provided.clone();
+    check_requires(&dial, &mut dial_provided, "outbound")?;
+
+    Ok(())
+}
+
+fn check_requirements_and_stage_port_legs(
+    head: Option<&[Entry]>,
+    head_protos: Option<&[Entry]>,
+    dial: Option<&[Entry]>,
+    dial_protos: Option<&[Entry]>,
+    terminal: &Entry,
+) -> Result<Vec<Key>> {
+    let mut provided: HashSet<Key> = HashSet::new();
+    let mut requires: Vec<Key> = Vec::new();
+    if let Some(head) = head {
+        let mut req = check_requires_leg(head, &mut provided);
+        requires.append(&mut req);
+    }
+    if dial.is_some() {
+        provided.insert(key::<Dialer>());
+    }
+    let mut req = check_requires_leg(std::slice::from_ref(terminal), &mut provided);
+    requires.append(&mut req);
+
     let iter = head_protos
         .into_iter()
         .flatten()
@@ -512,16 +556,16 @@ fn check_requirements_and_stage_ports(
             "stage '{}' must take a stream or datagram",
             s.name
         );
-        check_requires(std::slice::from_ref(s), &mut stage_env.clone(), "stage")?;
+        let mut req = check_requires_leg(std::slice::from_ref(s), &mut provided.clone());
+        requires.append(&mut req);
     }
 
     if let Some(dial) = dial {
-        let mut dial_provided = provided.clone();
-        dial_provided.insert(key::<ConnectRequest>());
-        check_requires(&dial, &mut dial_provided, "outbound")?;
+        let mut req = check_requires_leg(dial, &mut provided);
+        requires.append(&mut req);
     }
 
-    Ok(())
+    Ok(requires)
 }
 
 fn make_dialer(dial: Vec<Entry>, stages: Vec<Entry>) -> Result<Dialer> {
@@ -536,13 +580,6 @@ fn make_dialer(dial: Vec<Entry>, stages: Vec<Entry>) -> Result<Dialer> {
         };
     }
     Ok(dialer)
-}
-
-pub(crate) fn check_requires_branch(entries: &[Entry], label: &str) -> Result<()> {
-    let mut provided = HashSet::new();
-    provided.insert(key::<ConnectRequest>());
-    provided.insert(key::<Dialer>());
-    check_requires(entries, &mut provided, label)
 }
 
 fn pipe(kind: Port) -> Result<(Input, Dialer)> {
@@ -600,13 +637,16 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
                 head,
                 head_stages,
                 terminal,
+                ..
             } => {
                 head_d = head;
                 head_stages_d = head_stages;
                 terminal_d = terminal;
             }
 
-            Engine::OutLeg { terminal, dialer } => {
+            Engine::OutLeg {
+                terminal, dialer, ..
+            } => {
                 cx.put(dialer.clone());
                 log_tag!(debug, "CHAIN", "calling layer: {}", terminal.name);
                 return match with_timeout(

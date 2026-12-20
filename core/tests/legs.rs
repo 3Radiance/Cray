@@ -361,7 +361,7 @@ fn reg() -> Registry {
         PROBED_TAGS
             .lock()
             .unwrap()
-            .extend(bcx.chains.iter().map(|e| e.key().clone()));
+            .extend(bcx.chains.iter().map(|(tag, _conf)| tag.clone()));
         b(TagProbe)
     });
     r.add("dgramsrc", |_, _| b(DgramSrc));
@@ -420,6 +420,7 @@ fn bcx(side: Side) -> BuildCx {
     BuildCx {
         side,
         chains: Default::default(),
+        reg: Default::default(),
     }
 }
 
@@ -479,14 +480,21 @@ fn inbound_leg_stage_must_take_a_stream() {
 }
 
 #[test]
-fn inbound_leg_requires_are_checked() {
+fn inbound_leg_requires_are_reported() {
     let _g = lock_mu();
-    let e = err(Engine::build_leg(
-        &inbound_leg(&["needy", "term"]),
-        &reg(),
-        bcx,
-    ));
-    assert!(e.contains("requires") && e.contains("Secret"), "{e}");
+    // Needy requires Secret, nobody in the leg provides it: the leg now
+    // builds and reports the unsatisfied key in its `requires` (the parent
+    // layer that runs the leg substitutes it into its own requires).
+    let eng = Engine::build_leg(&inbound_leg(&["needy", "term"]), &reg(), bcx).unwrap();
+    match eng {
+        Engine::InLeg { requires, .. } => {
+            assert!(
+                requires.contains(&key::<Secret>()),
+                "requires should contain Secret, got {requires:?}"
+            );
+        }
+        other => panic!("expected InLeg, got {:?}", other.kind()),
+    }
 }
 
 // --- outbound halves -----------------------------------------------------
@@ -522,11 +530,16 @@ fn outbound_leg_bad_link_is_rejected() {
 // --- halves through build_chains -----------------------------------------
 
 fn main_conf() -> ChainConf {
+    // tagprobe в main: при сборке main он видит bcx.chains (карту тегов).
+    // Сами leg-цепочки при новом дизайне строятся лениво через built_*,
+    // поэтому проба в них при build_chains никогда не выполнится.
     let toml = r#"
 [[chains]]
 name = "main"
 [[chains.inbound.layers]]
 type = "src"
+[[chains.inbound.layers]]
+type = "tagprobe"
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
@@ -546,7 +559,7 @@ type = "term"
 fn tagged_inbound_half_lands_in_tag_map() {
     let _g = lock_mu();
     PROBED_TAGS.lock().unwrap().clear();
-    let mut leg = inbound_leg(&["src", "tagprobe", "term"]);
+    let mut leg = inbound_leg(&["src", "term"]);
     leg.name = "worker".to_owned();
     leg.tag = Some("half-in".to_owned());
     let cfg = AppConfig {
@@ -560,7 +573,7 @@ fn tagged_inbound_half_lands_in_tag_map() {
 fn tagged_outbound_half_lands_in_tag_map() {
     let _g = lock_mu();
     PROBED_TAGS.lock().unwrap().clear();
-    let mut leg = outbound_leg(&["fakedial", "tagprobe", "term"]);
+    let mut leg = outbound_leg(&["fakedial", "term"]);
     leg.name = "worker".to_owned();
     leg.tag = Some("half-out".to_owned());
     let cfg = AppConfig {

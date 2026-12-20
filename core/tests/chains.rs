@@ -87,7 +87,7 @@ fn reg() -> Registry {
         PROBED_TAGS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .extend(bcx.chains.iter().map(|e| e.key().clone()));
+            .extend(bcx.chains.iter().map(|(tag, _conf)| tag.clone()));
         b(TagProbe)
     });
     r

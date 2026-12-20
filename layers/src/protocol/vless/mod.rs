@@ -52,6 +52,13 @@ impl Layer for Vless {
         }
     }
 
+    fn provides(&self) -> Vec<Key> {
+        match self.side {
+            Side::Inbound => vec![key::<ConnectRequest>()],
+            _ => Vec::new(),
+        }
+    }
+
     fn default_timeout(&self) -> Option<Duration> {
         Some(Duration::from_secs(5))
     }
