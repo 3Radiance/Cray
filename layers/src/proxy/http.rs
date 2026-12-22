@@ -7,6 +7,8 @@ use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Duration;
 
+use crate::dns::register_domain;
+
 use crate::submit_layer;
 
 submit_layer!("http-proxy", build);
@@ -62,6 +64,7 @@ impl Layer for HTTPConnect {
                     let mut s = input.stream()?;
                     let cr = self.server(&mut s).await?;
                     log_tag!(info, "HTTP-PROXY", "CONNECT {}:{}", cr.addr, cr.port);
+                    let _ = register_domain(&cr.addr, false);
                     cx.put(cr);
                     Ok(Output::Stream(s))
                 }

@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use cray_core::log_tag;
 use cray_core::{
     BoxFuture, BoxedStream, BuildCx, ConnectRequest, Cx, IncomingStream, Input, Key, Layer, Output,
@@ -6,13 +6,15 @@ use cray_core::{
 };
 use libc::c_void;
 use serde::Deserialize;
+use std::net::{IpAddr, SocketAddr};
 use std::os::fd::BorrowedFd;
 use std::os::fd::{AsFd, AsRawFd};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::net::TcpSocket;
-use tokio::net::lookup_host;
+
+use crate::dns::{LookupTarget, lookup_host, register_domain, strip_host_port};
 
 use crate::submit_layer;
 
@@ -36,13 +38,9 @@ pub trait SocketProtect: Send + Sync {
     fn protect(&self, fd: BorrowedFd<'_>) -> Result<()>;
 }
 
-async fn connect_protected(target: &str) -> Result<tokio::net::TcpStream> {
+async fn connect_protected(target: &IpAddr, port: u16) -> Result<tokio::net::TcpStream> {
     log_tag!(info, "TCP", "Dialing {} (protected)", target);
-    let mut addrs = lookup_host(target).await?;
-    let adr = addrs
-        .next()
-        .ok_or_else(|| anyhow!("no address for '{target}'"))?;
-    let socket = if adr.is_ipv4() {
+    let socket = if target.is_ipv4() {
         TcpSocket::new_v4()?
     } else {
         TcpSocket::new_v6()?
@@ -52,7 +50,8 @@ async fn connect_protected(target: &str) -> Result<tokio::net::TcpStream> {
     } else {
         return Err(anyhow!("Protect dont found exit"));
     }
-    Ok(socket.connect(adr).await?)
+    let addr = SocketAddr::new(target.clone(), port);
+    Ok(socket.connect(addr).await?)
 }
 
 #[derive(Deserialize)]
@@ -65,9 +64,10 @@ struct TcpCfg {
 }
 
 pub struct Tcp {
-    addr: Option<String>,
+    addr: Option<LookupTarget>,
     protect: Option<bool>,
     side: Side,
+    port: Option<u16>,
 }
 
 struct TcpIncoming {
@@ -117,39 +117,94 @@ impl Layer for Tcp {
         Box::pin(async move {
             match self.side {
                 Side::Inbound => {
-                    let addr = self.addr.clone().expect("checked at build");
-                    let listener = tokio::net::TcpListener::bind(&addr).await?;
+                    let addr = self
+                        .addr
+                        .clone()
+                        .expect("checked at build")
+                        .ip()
+                        .expect("checked at build");
+                    let port = self.port.clone().expect("checked at build");
+                    let listener = tokio::net::TcpListener::bind((addr.clone(), port)).await?;
                     log_tag!(info, "TCP", "Listening on {}", addr);
                     Ok(Output::Streams(Box::new(TcpIncoming { listener })))
                 }
                 Side::Outbound => {
                     if self.protect.unwrap_or(false) {
                         let s = if let Some(fixed) = &self.addr {
-                            connect_protected(fixed).await?
+                            let port = self.port.clone().expect("checked at build");
+                            let (ip, _) = lookup_host(fixed.clone(), false).await?;
+                            connect_protected(&ip, port).await?
                         } else {
                             let t = cx
                                 .get::<ConnectRequest>()
                                 .ok_or_else(|| anyhow::anyhow!("no ConnectRequest in Cx"))?;
-                            connect_protected(&format!("{}:{}", t.addr, t.port)).await?
+                            let (ip, _) = lookup_host(t.addr.clone(), false).await?;
+                            connect_protected(&ip, t.port).await?
                         };
                         s.set_nodelay(true)?;
                         return Ok(Output::Stream(Box::pin(s)));
                     }
                     let s = if let Some(fixed) = &self.addr {
-                        log_tag!(info, "TCP", "Dialing {}", fixed);
-                        tokio::net::TcpStream::connect(fixed).await?
+                        log_tag!(
+                            info,
+                            "TCP",
+                            "Dialing {}",
+                            fixed
+                                .domain()
+                                .unwrap_or(fixed.ip().expect("Impossible").to_string())
+                        );
+                        let port = self.port.clone().expect("checked at build");
+                        let (ip, _) = lookup_host(fixed.clone(), false).await?;
+                        tokio::net::TcpStream::connect((ip, port)).await?
                     } else {
                         let t = cx
                             .get::<ConnectRequest>()
                             .ok_or_else(|| anyhow::anyhow!("no ConnectRequest in Cx"))?;
                         log_tag!(info, "TCP", "Dialing {}:{}", t.addr, t.port);
-                        tokio::net::TcpStream::connect((t.addr.as_str(), t.port)).await?
+                        let (ip, _) = lookup_host(t.addr.clone(), false).await?;
+                        tokio::net::TcpStream::connect((ip, t.port)).await?
                     };
                     s.set_nodelay(true)?;
                     Ok(Output::Stream(Box::pin(s)))
                 }
             }
         })
+    }
+}
+
+pub(crate) fn setup_protect(mode: Option<&str>, mark: Option<u32>) -> Result<()> {
+    match mode {
+        #[cfg(not(target_os = "android"))]
+        Some("Create") => {
+            let mark = mark.ok_or_else(|| anyhow!("failed protect mode need mark"))?;
+            set_protect(TunProtect::new(mark));
+        }
+        Some("Fd") => {}
+        #[cfg(target_os = "android")]
+        Some(m) => bail!("protect mode {m} is not available on Android"),
+        #[cfg(not(target_os = "android"))]
+        Some(m) => bail!("unknown protect mode: {m}"),
+        None => bail!("protect mode need 'Create' or 'Fd'"),
+    }
+    Ok(())
+}
+
+fn fixed_target(addr: &str, side: Side) -> Result<(LookupTarget, u16)> {
+    let (host, port) = strip_host_port(addr);
+    let port: u16 = port
+        .parse()
+        .with_context(|| anyhow!("tcp addr '{addr}' needs a valid port"))?;
+    if side == Side::Inbound {
+        let ip: IpAddr = host.parse()?;
+        return Ok((LookupTarget::IpAddr(ip), port));
+    }
+    if let Ok(req) = register_domain(host, false) {
+        Ok((LookupTarget::Req(req), port))
+    } else {
+        match host.parse::<IpAddr>() {
+            Ok(ip) => Ok((LookupTarget::IpAddr(ip), port)),
+            Err(_) => Ok((LookupTarget::Domain(host.to_string()), port)),
+        }
     }
 }
 
@@ -162,33 +217,23 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
         bail!("tcp protect its only outbound");
     }
     if bcx.side == Side::Outbound && cfg.protect.unwrap_or(false) {
-        match cfg.mode.as_deref() {
-            #[cfg(not(target_os = "android"))]
-            Some("Create") => {
-                let mark = cfg
-                    .mark
-                    .ok_or_else(|| anyhow!("failed protect mode need mark"))?;
-                set_protect(TunProtect::new(mark));
-            }
-            Some("Fd") => {}
-            #[cfg(target_os = "android")]
-            Some(m) => bail!("protect mode {m} is not available on Android"),
-            #[cfg(not(target_os = "android"))]
-            Some(m) => bail!("unknown protect mode: {m}"),
-            None => bail!("protect mode need 'Create' or 'Fd'"),
-        }
-        Ok(Box::new(Tcp {
-            addr: cfg.addr,
-            side: bcx.side,
-            protect: cfg.protect,
-        }))
-    } else {
-        Ok(Box::new(Tcp {
-            addr: cfg.addr,
-            side: bcx.side,
-            protect: None,
-        }))
+        setup_protect(cfg.mode.as_deref(), cfg.mark)?;
     }
+
+    let (addr, port) = match &cfg.addr {
+        Some(addr) => {
+            let (target, port) = fixed_target(addr, bcx.side)?;
+            (Some(target), Some(port))
+        }
+        None => (None, None),
+    };
+
+    Ok(Box::new(Tcp {
+        addr,
+        port,
+        protect: cfg.protect,
+        side: bcx.side,
+    }))
 }
 
 pub struct TunProtect {
