@@ -26,6 +26,7 @@ flate2.workspace = true
 zstd.workspace = true
 foreign-types-shared.workspace = true
 dashmap.workspace = true
+hickory-proto.workspace = true
 rand.workspace = true
 hex.workspace = true
 tokio-util.workspace = true

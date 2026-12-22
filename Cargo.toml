@@ -33,6 +33,7 @@ flate2 = "1"
 zstd = "0.14"
 foreign-types-shared = "0.3"
 dashmap = "6.2.1"
+hickory-proto = "0.26"
 serde_json = "1"
 futures-util = { version = "0.3.34", features = ["sink", "std"] }
 tokio-tun = "0.23.0"
