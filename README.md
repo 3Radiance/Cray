@@ -62,7 +62,7 @@ In most proxy cores the protocol is tied to a transport: a new transport means r
 
 ### Chains and roles
 
-The configuration is a TOML file with a list of chains:
+The configuration is a TOML file with a list of chains — for example, a port forward:
 
 ```toml
 [[chains]]
@@ -74,12 +74,13 @@ addr = "127.0.0.1:10810"
 
 [[chains.outbound.layers]]
 type = "tcp"
+addr = "127.0.0.1:10811"
 ```
 
 Each chain has `name`, an optional `tag`, and one or both of `inbound.layers` / `outbound.layers`:
 
 - **`main`** is the entrypoint and is always started. The name matches case-insensitively (`main`, `MAIN`, `Main`), it must not carry a `tag`, and it must define **both** sides.
-- **every other chain must have a `tag`** (lowercased on lookup, duplicates are rejected). Tagged chains are built at startup (their engine slots are filled before `main` is built, which is how other layers resolve them by tag) and wait to be invoked by `dispatch`, `router`, or a future layer.
+- **every other chain must have a `tag`** (lowercased on lookup, duplicates are rejected). Tagged chains sit in a config map and are built on demand by tag (`BuildCx::built()` or the kind-checked `built_full`/`built_in_leg`/`built_out_leg`/`built_in_branch`/`built_out_branch`), then invoked by `dispatch`, `router`, or a future layer; all tagged configs are collected before `main` is built, so forward references work.
 
 A legacy flat config (`{ inbound, outbound }` at the top level, no `[[chains]]`) is still accepted and becomes a single `main` chain.
 
@@ -98,15 +99,15 @@ Role follows position, there is no client/server switch. Inbound layers listen a
 - a branch must contain **no** protocol layers, and every layer in it must give a single `Stream`/`Datagram`;
 - legs and branches may start from a layer that *takes* a `Stream`/`Datagram` instead of a source, because they are driven by somebody else.
 
-Layers declare `requires()`/`provides()` over the context `Cx`. Keys are either typed (`key::<T>()`, name = Rust type) or named (`Key::named::<T>("...")` + `put_named`/`get_named`, same type under different names are different keys). The engine checks at build time that every requirement is provided earlier (branches additionally get `ConnectRequest` and `Dialer` pre-seeded).
+Layers declare `requires()`/`provides()` over the context `Cx`. Keys are either typed (`key::<T>()`, name = Rust type) or named (`Key::named::<T>("...")` + `put_named`/`get_named`, same type under different names are different keys). Environments are typed by chain kind: a full chain is self-sufficient and checked internally; legs export the requirements they cannot satisfy themselves (`requires`), which the layer that builds them (e.g. `router`) substitutes into its own `requires()`; branches additionally export what they `provide`. The internal DNS is the worked example — see [docs/eng/dns.md](docs/eng/dns.md).
 
 ### Layers
 
 | Layer | outbound | inbound |
 |---|---|---|
-| `tcp` | Dials `addr`; without `addr`, connects directly to the destination (like “freedom/direct”). `protect = true` (outbound only): raw socket excluded from the tunnel via `SO_MARK`, needs `mark` and `mode = "Create"` (builds and registers the protector here) or `mode = "Fd"` (protector comes from the outside, e.g. Android). | Listens on `addr`. |
+| `tcp` | Dials `addr` (domains resolve through the internal DNS `lookup_host` when a `resolver` layer is present); without `addr`, connects directly to the destination (like “freedom/direct”). `protect = true` (outbound only): raw socket excluded from the tunnel via `SO_MARK`, needs `mark` and `mode = "Create"` (builds and registers the protector here) or `mode = "Fd"` (protector comes from the outside, e.g. Android). | Listens on `addr`. |
 | `unix` | Connects to `addr` (required). | Listens on `addr`. |
-| `udp` | Dials `addr`, or the `ConnectRequest` target from `Cx` when `addr` is omitted; gives one virtual **datagram** socket. | Binds `addr` (required) and accepts virtual datagram sessions per peer address: at most 1000 sessions (`BoundedDashMap`, newcomers beyond the cap are dropped; hardcoded for now, config exposure later), idle sessions are GC'd (sweep every 10 s, idle timeout 120 s). |
+| `udp` | Dials `addr` (domains via the internal DNS `lookup_host`), or the `ConnectRequest` target from `Cx` when `addr` is omitted; gives one virtual **datagram** socket. `protect = true` (outbound only) works like on `tcp`: the raw socket is marked via `SO_MARK` before connect, needs `mark` and `mode = "Create"` or `"Fd"`. | Binds `addr` (required) and accepts virtual datagram sessions per peer address: at most 1000 sessions (`BoundedDashMap`, newcomers beyond the cap are dropped; hardcoded for now, config exposure later), idle sessions are GC'd (sweep every 10 s, idle timeout 120 s). |
 | `tun` | — (inbound only; building it outbound fails) | Creates a TUN device (`mode = "Create"`: needs `name`, `address`, `prefix`, `mtu`; not available on Android) or adopts an externally supplied fd (`mode = "Fd"`, taken once via `set_tun_fd`) and exposes it as a stream source. |
 | `http-proxy` | Proxy chaining: sends CONNECT to a fixed `addr` through the previous stream. | Accepts HTTP CONNECT from the browser and extracts the destination address. |
 | `tls` | Outbound handshake: `sni` and a configurable fingerprint (`config` = TLS profile, `http2` = HTTP/2 fingerprint for ALPS). | Terminates TLS: picks the certificate by SNI (`certs`/`default`) and performs the handshake. |
@@ -118,10 +119,12 @@ Layers declare `requires()`/`provides()` over the context `Cx`. Keys are either 
 | `auth` | Frame authentication: an HMAC-SHA256 tag over every record, one shared key, no handshake; see [docs/eng/auth.md](docs/eng/auth.md). | Same (identical key on both ends). |
 | `vless` | Protocol: wraps the stream into VLESS framing — a UUID-authenticated header (TCP command), the target address, then the payload. | Protocol: unwraps VLESS framing, verifies the UUID, dials the target and pipes the two ends together. |
 | `pipe` | Terminal protocol (`cr` required, `true` or `false`): dials through the outbound `Dialer` from `Cx` and pipes both ends until EOF. With `cr = true` it also requires `ConnectRequest` in `Cx` (provided e.g. by inbound `http-proxy`) and dials that target; with `cr = false` it dials with an empty target and never looks for `ConnectRequest`. Always requires `Dialer`. | Same |
-| `dispatch` | Inbound only (`Ports::INIT`, building it outbound fails): starts the chains with `tags = [...]` in the background via `eng.run(Input::None, ...)` and passes the input through untouched (`Output::Skip`). Tag slots resolve once at build time (unknown tag = startup error), but the engine must actually be ready when it fires. Note `run()` does not support branch engines yet, so dispatched targets must be full chains or legs. | — |
-| `router` | `Ports::WRAP`, `tag = "..."` (explicit tag only, no rules yet): resolves the tagged engine slot at build time, spawns it on one end of a fresh duplex pair and returns the other end as the stream. Same caveat: the target is driven with `run()`, so branch targets are not supported yet. | `Ports::WRAP`, `tag = "..."`: hands the accepted stream plus the parent `Dialer` (cloned into the target's `Cx`) to the spawned target engine and returns `Output::Consumed`. |
+| `dispatch` | Inbound only (`Ports::INIT`, building it outbound fails): starts the chains with `tags = [...]` in the background via `eng.run(Input::None, ...)` and passes the input through untouched (`Output::Skip`). Targets are built on demand by tag via `BuildCx::built()` (unknown tag = startup error). Note `run()` does not support branch engines yet, so dispatched targets must be full chains or legs. | — |
+| `router` | `Ports::WRAP`, `tag = "..."` (explicit tag only, no rules yet): builds the tagged engine on demand (`built()`, any kind), forwards its `requires()`/`provides()` from its own, spawns it on one end of a fresh duplex pair and returns the other end as the stream. Same caveat: the target is driven with `run()`, so branch targets are not supported yet. | `Ports::WRAP`, `tag = "..."`: hands the accepted stream plus the parent `Dialer` (cloned into the target's `Cx`) to the spawned target engine and returns `Output::Consumed`. |
+| `resolver` | — | INIT layer: initializes the global DNS map/modes and spawns the resolver loop — the sole DoH client, via the outbound branch named by `branch`. See [docs/eng/dns.md](docs/eng/dns.md). |
+| `forwarder` | — | Terminal datagram layer: answers DNS queries from the resolver map; on a miss it registers the name pending, waits for the resolver loop to fill and wake it (5 s timeout) and answers NXDOMAIN on timeout/`Incorrect`. See [docs/eng/dns.md](docs/eng/dns.md). |
 
-> ⚠️ **`protect` mode is not fully ready.** There is no internal DNS yet, so names are resolved through the system resolver. In TUN mode every DNS query leaves through the tunnel and loops back into it — use literal IP addresses in `addr` until the internal DNS with fallback lands.
+> ⚠️ **Protect + DNS.** Name resolution goes through the internal DNS (`resolver` + `forwarder`, see [docs/eng/dns.md](docs/eng/dns.md)): intercepted queries are answered from the map and only the resolver talks upstream over DoH. The DoH branch itself must dial an **IP literal** (e.g. `8.8.8.8:443`) — resolving its hostname would deadlock through itself. With `resolver_mode = "Chilled"` the system resolver is the fallback; `Strict` disables it.
 
 > ⚠️ **Where to put `INIT` layers (`dispatch` included).** An `INIT` layer placed at the very top of inbound — before the listener (`tcp`/`unix`/`udp`/`tun`) — runs once at startup. The same layer placed after the source runs once per accepted connection. So if it must fire once (start a tagged chain a single time), put `dispatch` first; in the middle of the chain it would spawn a new copy of the target chain per connection.
 
@@ -280,7 +283,7 @@ The modes, the `id` and `seq` header markers and the notes on running behind a C
 
 ### Multiple chains with `dispatch`
 
-`main` can start other chains by tag. All non-`main` chains are built at startup; `dispatch` (inbound only) looks the `tags` up once at build time and spawns those chains in the background when it fires.
+`main` can start other chains by tag. All non-`main` configs are collected up front; `dispatch` (inbound only) builds the tagged chains on demand at build time and spawns them in the background when it fires.
 
 ```toml
 [[chains]]
@@ -304,6 +307,7 @@ cr = true
 
 [[chains.outbound.layers]]
 type = "tcp"
+addr = "127.0.0.1:10811"
 
 # built at startup, started by dispatch
 [[chains]]
@@ -326,7 +330,7 @@ Rules: `main` matches case-insensitively and must not have a `tag`; every other 
 
 ### Tagged engines, legs, branches and the `router`
 
-A tagged chain is classified by shape at build time (see [Chains and roles](#chains-and-roles)): both sides → `Full`, one side with a protocol suffix → `InLeg`/`OutLeg`, one side without protocols → `Branch`. `Engine::build` applies this automatically (`build_chains` fills every tag slot before building `main`); `Engine::build_leg` / `Engine::build_branch` exist for programmatic use and tests.
+A tagged chain is classified by shape at build time (see [Chains and roles](#chains-and-roles)): both sides → `Full`, one side with a protocol suffix → `InLeg`/`OutLeg`, one side without protocols → `Branch`. `Engine::build` applies this automatically (`build_chains` collects all tagged configs into the tag map before building `main`); `Engine::build_leg` / `Engine::build_branch` exist for programmatic use and tests.
 
 The difference matters for how a tagged chain can be driven:
 
@@ -420,7 +424,7 @@ Tags (one per layer, plus core tags): `MAIN`, `CHAIN`, `BRANCH`, `DIALER`, `TCP`
 
 ### Working
 
-- Layers `tcp`, `unix`, `udp`, `tun`, `http-proxy`, `tls`, `http2`, `xhttp2`, `pipe` and `vless`, the `jitter`, `fragment`, `pad` and `auth` wrappers, plus `dispatch` and `router` by tag.
+- Layers `tcp`, `unix`, `udp`, `tun`, `http-proxy`, `tls`, `http2`, `xhttp2`, `pipe` and `vless`, the `jitter`, `fragment`, `pad` and `auth` wrappers, plus `dispatch` and `router` by tag, and the internal DNS (`resolver`/`forwarder`, see [docs/eng/dns.md](docs/eng/dns.md)).
 - Multiple `[[chains]]` with `dispatch`: `main` starts tagged chains by name. Tagged chains are classified automatically: full chain, leg (`InLeg`/`OutLeg`) when one-sided with protocols, branch when one-sided without protocols.
 - Building inbound and outbound chains from the config and validating ports/links and `Cx` requirements — stream and datagram worlds, cross-world single-stream/datagram links, and bounded session maps (`BoundedMap`/`BoundedDashMap`, e.g. the UDP listener's 1000-session cap with drop-newcomer).
 - `http2`: a profiled HTTP/2 client with `tunnel` (one streamed request) and `unary` (one request per write, e.g. DoH) modes, and a server with configurable responses and rejections; fingerprint and headers are separate files; see [docs/eng/http2.md](docs/eng/http2.md).
@@ -443,7 +447,7 @@ Planned for later — no order or date promised, just "will do eventually":
 - `auth`: replay protection (nonce cache and a masked timestamp, still no handshake) and an AEAD record mode (`[nonce:16 | ts':8 | len:2 | AEAD(payload)]`).
 - External layers over IPC: run your own layer in another process (any language) and plug it into a chain as a regular `WRAP` layer (`type = "ipc"`). First over a Unix socket, later over shared memory (memfd/mmap rings with eventfd wakeups) — same config either way, so transports can live outside the main binary. Sketch: [ideas/ipc-shm.md](ideas/ipc-shm.md).
 - HTTP/1.1 and WebSocket transports. (UDP as a datagram source/listener already exists — see the `udp` layer above; what is still missing is a datagram protocol/terminal on top of it.)
-- A `split` layer (planned, sketch only): a transport that divides one logical stream into two independent physical ones. It takes two tags — `up` and `down` — each naming a tagged **branch** chain (an outbound branch is a pipeline of transports and shaping only, no protocol inside; branches are built at startup and their engine slots resolved by tag, the same slot mechanism `dispatch`/`router` use — but executed through `Engine::apply`, the branch pipeline API, not `run()`: as noted above, no built-in layer consumes branches that way yet, so that wiring is part of the work). Each branch dials independently (own `tcp`/`tls`/proxy/shaping/...), `split` writes to the `up` branch stream and reads from the `down` branch stream, and the protocol above sees one ordinary stream. Server-side pairing of two independently accepted branches is still to be designed. Rough sketch:
+- A `split` layer (planned, sketch only): a transport that divides one logical stream into two independent physical ones. It takes two tags — `up` and `down` — each naming a tagged **branch** chain (an outbound branch is a pipeline of transports and shaping only, no protocol inside; branches are built on demand by tag, the same `built()` mechanism `dispatch`/`router` use — but executed through `Engine::apply`, the branch pipeline API, not `run()`: as noted above, no built-in layer consumes branches that way yet, so that wiring is part of the work). Each branch dials independently (own `tcp`/`tls`/proxy/shaping/...), `split` writes to the `up` branch stream and reads from the `down` branch stream, and the protocol above sees one ordinary stream. Server-side pairing of two independently accepted branches is still to be designed. Rough sketch:
 
 ```toml
 [[chains.outbound.layers]]

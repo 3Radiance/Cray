@@ -49,6 +49,8 @@
             openssl.dev
             libunwind
             zlib
+
+            gh
           ];
 
           profile = ''

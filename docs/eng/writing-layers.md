@@ -345,9 +345,44 @@ Two types live in the context out of the box, both defined in
   dialers); calling the wrong-world dialer is a runtime error, not a silent
   fallback.
 
+## DNS layers: who owns what
+
+Name resolution has exactly one upstream owner — see
+[docs/eng/dns.md](docs/eng/dns.md) for the full reference. The contract
+for layer authors:
+
+- **The `resolver` layer** (INIT, inbound only) initializes the global
+  map and modes and spawns the resolver loop — the sole DoH client. It
+  owns one outbound branch (`branch = "..."`, tcp → tls → http2 unary)
+  and fills `DashMap<DNSReq, DNSRes>` in `layers/src/dns/maps.rs`.
+- **The `forwarder` layer** (terminal datagram) only *serves* the map:
+  it parses a client query, answers from the slot when present, and on
+  a miss registers `NonResolved` and waits for the resolver to fill and
+  wake it (NXDOMAIN on timeout/`Incorrect`). It never dials upstream.
+- **Your layer dials**: call `cray_layers::dns::lookup_host(target, ech)`
+  (accepts `String`, `&str` or a pre-built `DNSReq`) instead of resolving
+  through tokio/system DNS — you get `(IpAddr, Option<ECH>)` and the
+  resolver's modes/fallback policy for free. Call `register_domain`
+  early (e.g. when your inbound protocol parses the target out of the
+  client stream, like http-proxy/vless do) so the cache warms up before
+  the dial happens.
+- **Modes are global singletons** (`DomainMode`, `ResolverMode` in
+  `maps.rs`), set once by the resolver layer's `build()`. Layers must
+  not initialize them. Fallback when the machinery is unset depends on
+  the mode: in `Chilled` mode (or with no mode set at all — no
+  `resolver` layer in the chain) `lookup_host` degrades to the system
+  resolver; only an initialized `Strict` mode with missing pieces
+  errors out (IP literals short-circuit before any of this). Under `DualStack`
+  without ECH, `lookup_host` asks A+AAAA and prefers A over AAAA; this
+  mode logic is input-independent (string and `DNSReq` inputs alike).
+- **Forward sub-engine requirements**: a layer that builds a tagged
+  engine (`router`, `dispatch`) must return that engine's
+  `requires()`/`provided()` from its own, so the parent chain's checker
+  enforces that whatever the sub-engine needs is provided before it.
+
 ## Side-Specific Behavior
 
-`build()` receives a `BuildCx { side: Side, chains }` — `Side::Inbound` or
+`build()` receives a `BuildCx { side: Side, chains, reg }` — `Side::Inbound` or
 `Side::Outbound`, plus `chains`: the map of tag → engine slot for every tagged
 chain. Slots are pre-registered before `main` is built, so layers like
 `dispatch`/`router` can resolve a tagged engine at build time
