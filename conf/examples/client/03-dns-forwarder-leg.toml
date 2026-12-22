@@ -1,0 +1,75 @@
+# 03 — Local DNS server on top of 02.
+# `dispatch` spawns the tagged "dns-srv" leg at startup: a udp listener
+# (127.0.0.1:10053 here; use :53 or your TUN subnet resolver address in
+# production) whose terminal is the forwarder. The forwarder answers
+# from the resolver map only — on a miss it registers the name pending
+# and waits for the resolver loop to fill and wake it; it never talks
+# upstream itself, so there is exactly one DoH client in the process.
+# Point your OS/browser DNS at 127.0.0.1:10053 to use it.
+# Paths are relative to the repo root.
+
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
+type = "resolver"
+domain_mode = "DualStack"
+resolver_mode = "Strict"
+interval = 1
+request_timeout = 2
+branch = "doh"
+
+[[chains.inbound.layers]]
+type = "dispatch"
+tags = ["dns-srv"]
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10810"
+
+[[chains.inbound.layers]]
+type = "pipe"
+cr = false
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10811"
+
+# Local DNS leg: udp listener -> forwarder terminal.
+[[chains]]
+name = "dns-srv"
+tag = "dns-srv"
+
+[[chains.inbound.layers]]
+type = "udp"
+addr = "127.0.0.1:10053"
+gc_inerval_secs = 1
+idle_timeout_secs = 30
+max_sessions = 16
+
+[[chains.inbound.layers]]
+type = "forwarder"
+
+# DoH branch (see 03).
+[[chains]]
+name = "doh"
+tag = "doh"
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "8.8.8.8:443"
+
+[[chains.outbound.layers]]
+type = "tls"
+sni = "dns.google"
+config = "conf/fingerprint/chrome/v153/tls.toml"
+http2 = "conf/fingerprint/chrome/v153/http2.toml"
+
+[[chains.outbound.layers]]
+type = "http2"
+host = "dns.google"
+path = "/dns-query"
+method = "POST"
+mode = "unary"
+config = "conf/fingerprint/chrome/v153/http2.toml"
+headers = "conf/dns-headers.toml"

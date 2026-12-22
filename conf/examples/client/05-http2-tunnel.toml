@@ -1,0 +1,37 @@
+# 05 - Plain http2 tunnel client, no internal DNS.
+# Browser via http-proxy (10810); outbound tcp idk.com:443 -> tls ->
+# http2 tunnel -> vless. Named addresses here resolve through the
+# system resolver (there is no resolver layer in this config).
+# Profile paths are relative to this directory (conf/examples/client).
+
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10810"
+
+[[chains.inbound.layers]]
+type = "http-proxy"
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "idk.com:443"
+
+[[chains.outbound.layers]]
+type = "tls"
+sni = "idk.com"
+config = "conf/fingerprint/firefox/ff152/tls.toml"
+http2 = "conf/fingerprint/firefox/ff152/http2.toml"
+
+[[chains.outbound.layers]]
+type = "http2"
+path = "/tun"
+host = "idk.com"
+method = "POST"
+mode = "tunnel"
+config = "conf/fingerprint/firefox/ff152/http2.toml"
+
+[[chains.outbound.layers]]
+type = "vless"
+uuid = "11111111-1111-4111-8111-111111111111"

@@ -1,0 +1,36 @@
+# 02 - Plain http2 tunnel server (pair for client/02-resolver-branch.toml).
+# Replace the cert paths with real ones.
+
+[[chains]]
+name = "main"
+
+# Inbound: accept TCP on 443.
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "0.0.0.0:443"
+
+# Terminate TLS: certificate picked by SNI, default is the fallback.
+[[chains.inbound.layers]]
+type = "tls"
+certs = [
+    { sni = "domain.com", cert = "/path/to/fullchain.pem", key = "/path/to/privkey.pem" },
+]
+default = "domain.com"
+alpn = ["h2"]
+
+# Accept HTTP/2 requests on /tun, each becomes a virtual stream.
+[[chains.inbound.layers]]
+type = "http2"
+path = "/tun"
+host = "domain.com"
+method = "POST"
+mode = "tunnel"
+
+# Protocol: unwrap the VLESS header, target comes from it (ConnectRequest).
+[[chains.inbound.layers]]
+type = "vless"
+uuid = "11111111-1111-4111-8111-111111111111"
+
+# Outbound: bare tcp without addr dials the ConnectRequest target.
+[[chains.outbound.layers]]
+type = "tcp"

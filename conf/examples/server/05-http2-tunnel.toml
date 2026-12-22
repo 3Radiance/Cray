@@ -1,0 +1,33 @@
+# http2 tunnel server side for client/05-http2-tunnel.toml.
+# Replace the cert paths with real ones.
+# Profile paths are relative to this directory (conf/examples/server).
+
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "0.0.0.0:443"
+
+[[chains.inbound.layers]]
+type = "tls"
+certs = [
+    { sni = "idk.com", cert = "/path/to/fullchain.pem", key = "/path/to/privkey.pem" },
+]
+default = "idk.com"
+alpn = ["h2"]
+
+[[chains.inbound.layers]]
+type = "http2"
+path = "/tun"
+host = "idk.com"
+method = "POST"
+mode = "tunnel"
+config = "../../fingerprint/firefox/ff152/http2.toml"
+
+[[chains.inbound.layers]]
+type = "vless"
+uuid = "11111111-1111-4111-8111-111111111111"
+
+[[chains.outbound.layers]]
+type = "tcp"

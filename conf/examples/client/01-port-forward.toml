@@ -1,0 +1,18 @@
+# 01 - Plain port forward: 127.0.0.1:10810 -> 127.0.0.1:10811.
+# The pipe layer is only the terminal that drives the connection;
+# no framing protocols, no resolver needed (outbound addr is an IP literal).
+
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10810"
+
+[[chains.inbound.layers]]
+type = "pipe"
+cr = false
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10811"
