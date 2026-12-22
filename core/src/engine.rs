@@ -602,7 +602,7 @@ fn pipe(kind: Port) -> Result<(Input, Dialer)> {
     }
 }
 
-pub(crate) async fn with_timeout<T>(
+pub async fn with_timeout<T>(
     what: &str,
     dur: Option<Duration>,
     fut: impl Future<Output = Result<T>>,

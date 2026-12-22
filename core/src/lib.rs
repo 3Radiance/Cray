@@ -16,5 +16,5 @@ pub use config::{AppConfig, LayerSpec, TimeoutRef};
 pub use cx::{Cx, Key, key};
 pub use dgram::*;
 pub use dial::Dialer;
-pub use engine::{Engine, build_chains};
+pub use engine::{Engine, build_chains, with_timeout};
 pub use registry::Registry;
