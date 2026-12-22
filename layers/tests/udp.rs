@@ -275,6 +275,54 @@ type = "fakedial"
 }
 
 #[tokio::test]
+async fn outbound_domain_without_resolver_initialized_dials_via_system() {
+    // Echo server on whatever family `localhost` resolves to first.
+    let first_ip = tokio::net::lookup_host(("localhost", 0))
+        .await
+        .unwrap()
+        .next()
+        .unwrap()
+        .ip();
+    let echo = UdpSocket::bind((first_ip, 0)).await.unwrap();
+    let echo_addr = echo.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 65535];
+        loop {
+            let Ok((n, peer)) = echo.recv_from(&mut buf).await else {
+                break;
+            };
+            if echo.send_to(&buf[..n], peer).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    // No resolver layer anywhere in this binary: building the outbound
+    // udp layer with a domain addr must succeed (Domain fallback) and
+    // dialing must resolve via the system resolver.
+    let params: toml::Table = format!("addr = \"localhost:{}\"", echo_addr.port())
+        .parse()
+        .unwrap();
+    let layer = cray_layers::udp::build(&params, &bcx(Side::Outbound)).unwrap();
+    let mut cx = Cx::default();
+    match layer.call(Input::None, &mut cx).await.unwrap() {
+        Output::Datagram(mut s) => {
+            s.send(b"ping-udp-noinit").await.unwrap();
+            let mut buf = [0u8; 64];
+            let n = tokio::time::timeout(Duration::from_secs(3), s.recv(&mut buf))
+                .await
+                .expect("echo reply timed out")
+                .unwrap();
+            assert_eq!(&buf[..n], b"ping-udp-noinit");
+        }
+        other => panic!(
+            "expected Datagram output, got {:?}",
+            std::mem::discriminant(&other)
+        ),
+    }
+}
+
+#[tokio::test]
 async fn outbound_dials_fixed_addr_and_echoes() {
     let echo = echo_server().await;
     let params: toml::Table = format!("addr = \"{echo}\"").parse().unwrap();
