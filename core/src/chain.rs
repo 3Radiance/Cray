@@ -362,7 +362,7 @@ pub(crate) fn check_requirements(
     let mut term_env = provided.clone();
     term_env.insert(key::<Dialer>());
     check_requires(std::slice::from_ref(terminal), &mut term_env, "terminal")?;
-
+    provided.extend(terminal.layer.provides());
     let mut stage_env = provided.clone();
     stage_env.insert(key::<Dialer>());
     let iter = head_protos.into_iter().chain(dial_protos.into_iter());
@@ -398,6 +398,7 @@ pub(crate) fn check_requirements_legs(
         provided.insert(key::<Dialer>());
     }
     let mut req = check_requires_leg(std::slice::from_ref(terminal), &mut provided);
+    provided.extend(terminal.layer.provides());
     requires.append(&mut req);
 
     let iter = head_protos
