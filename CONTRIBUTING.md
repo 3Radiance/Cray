@@ -68,7 +68,7 @@ Real examples from the history:
 - `refactor(tls): SNI cert selection`
 - `docs: upd docs`
 
-The scope is the crate or layer the change belongs to (`xhttp2`, `vless`,
+The scope is the crate or layer the change belongs to (`xhttp2`, `uuid`,
 `tls`, `dial`…). Docs commits may skip the scope. Older commits use the
 uppercase `CI:` prefix — write the lowercase `ci:` form from now on.
 

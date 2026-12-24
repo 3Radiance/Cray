@@ -215,7 +215,7 @@ two item worlds — streams and datagrams — with the same roles mirrored
 | `Ports::SOURCE_DGRAM` / `LISTENER_DGRAM` | `Nothing` | `Datagram` / `Datagrams` | Datagram source / listener (`udp`) |
 | `Ports::WRAP_DGRAM` / `ACCEPT_DGRAM` / `TERMINAL_DGRAM` | `Datagram` | `Datagram` / `Datagrams` / `Done` | Datagram transform / multiplex / protocol (no built-in layers use these yet) |
 | bridges (`DGRAM_STREAM`, `STREAM_DGRAM`, `DGRAM_STREAMS`, `STREAM_DGRAMS`) | one single item of the other world | one single item (or acceptor) | Cross-world single links — the link validator accepts `Stream -> Datagram` and `Datagram -> Stream` |
-| `*_ANY` (`SOURCE_ANY`, `WRAP_ANY`, `TERMINAL_ANY`, `ANY_STREAM`, ...) | `Any` | `Any` / `Done` | Declared for future cross-world layers, but **not wired into validation yet**: link/terminal checks do not treat `Any` as a wildcard, so do not use these constants in a chain today |
+| `*_ANY` (`SOURCE_ANY`, `WRAP_ANY`, `TERMINAL_ANY`, `ANY_STREAM`, `ANY_DGRAM`, ...) | `Any` | `Any` / `Done` | Either world, decided at runtime: an `Any` taker accepts a stream or a datagram (it matches on `Input`), an `Any` giver may produce either, and `Any → Any` passes the world through unchanged. A typed taker may only follow through a bridge (`ANY_STREAM` / `ANY_DGRAM`): `feeds` lets anything feed an `Any` taker, while `check_gives_single` rejects a trailing `Any` giver in dial/branch chains. `TERMINAL_ANY` is a valid terminal; the stage pipe into it is built for the world actually flowing into the preceding stage |
 
 Real layers:
 
@@ -225,7 +225,7 @@ Real layers:
 - `http2` / `xhttp2` are `WRAP` outbound (one request → one virtual stream)
   and `ACCEPT` inbound (accept requests, each matching one gives a virtual
   stream);
-- `vless` and `pipe` are `TERMINAL`.
+- `uuid` and `pipe` are `TERMINAL`.
 
 Chain classification and rules the engine enforces at startup
 (`core/src/engine.rs`, `core/src/chain.rs`):
@@ -233,20 +233,22 @@ Chain classification and rules the engine enforces at startup
 - **Full** (both sides): ignoring `INIT` layers, the first layer on each side
   must take `Nothing`; neighbors must link up (`feeds`: `Stream`/`Datagram`
   feed a single-stream/datagram taker — cross-world single links included —
-  `Streams` → `Stream`, `Datagrams` → `Datagram`); protocol layers
+  `Streams` → `Stream`, `Datagrams` → `Datagram`, anything → `Any`); protocol layers
   (`gives = Done`) must be contiguous at the end, exactly one becomes the
   terminal and the rest run as stages above it; every outbound transport
   layer must give a single `Stream`/`Datagram` so the side can be used for
   dialing.
 - **Leg** (one side with a protocol suffix): like a full side, but it may
-  also start from a layer that takes a `Stream`/`Datagram`, because something
-  else drives it (an inbound leg may own a listener/accept loop — the driver
-  accepts per connection and runs the terminal).
+  also start from a layer that takes a `Stream`/`Datagram`/`Any`, because
+  something else drives it (an inbound leg may own a listener/accept loop —
+  the driver accepts per connection and runs the terminal).
 - **Branch** (one side, no protocols): any `gives = Done` fails the build,
-  and every layer must give a single `Stream`/`Datagram` — no `Streams`/
-  `Datagrams` givers, hence no listener/accept loop of its own. Links use
-  `feeds_branch` (single-item links only, cross-world allowed), and the
-  first layer may take `Nothing`, `Stream` or `Datagram`.
+  and every layer must give a single `Stream`/`Datagram` (or `Any`
+  immediately before an `Any`-taking bridge) — no `Streams`/`Datagrams`
+  givers, hence no listener/accept loop of its own. Links use
+  `feeds_passthrough` (single-item links only, cross-world and `Any`
+  bridges allowed), and the first layer may take `Nothing`, `Stream`,
+  `Datagram` or `Any`.
 - `INIT` layers are transparent to link validation: they are skipped when
   checking the first layer, neighbor links and the last stream giver, so they
   may appear anywhere in the list (including first). Their
@@ -329,19 +331,22 @@ Two types live in the context out of the box, both defined in
 - **`ConnectRequest`** — the target address for this connection
   (`addr: String`, `port: u16`). Layers earlier in the chain put the actual
   value into the context during the run: `http-proxy` inbound parses an HTTP
-  CONNECT request and puts the parsed target there. At startup the engine
-  already knows where the value will come from for outbound layers: the
-  dialer copies the context and inserts the target when the outbound chain
-  is dialed (`Dialer::dial_to`), so outbound layers and dial stages may
-  declare `ConnectRequest` in `requires()`. `tcp` outbound with no `addr`
-  dials it. A terminal layer may require it only if something earlier in its
-  chain provides it.
-- **`Dialer`** — how to create an outbound connection. The engine injects
-  `Dialer` for the terminal layer and for intermediate stages itself, no
-  layer needs to declare it in `provides()`. `Dialer::dial_to(cx, target)`
-  dials the target through the wrapped outbound chain and puts its
-  `ConnectRequest` into the stage's copy of the context. The datagram twin is
-  `Dialer::dial_to_datagram(cx, target)` (backs onto `DgramStage`/`DgramOnce`
+  CONNECT request and puts the parsed target there, and the `uuid` server
+  puts the target it parsed from the framing (`cx.put(req)`) before dialing.
+  The dialer does **not** inject a target anymore — if the outbound layers
+  below need one, the caller puts it into `Cx` itself before dialing, so
+  outbound layers and dial stages may declare `ConnectRequest` in
+  `requires()` only when something earlier provides it. `tcp` outbound with
+  no `addr` dials it. A terminal layer may require it only if something
+  earlier in its chain provides it.
+- **`Dialer`** — how to create an outbound connection. The engine itself
+  puts `Dialer` into the context (at the start of a full run, head layers
+  included, and a per-stage dialer for intermediate stages), so no layer
+  needs to declare it in `provides()`. `Dialer::dial_to(cx)` is the
+  generalized dial: it runs the wrapped outbound chain and returns an
+  `Input` — whichever world (`Stream` or `Datagram`) the chain produced.
+  The typed shortcuts `dial_to_stream(cx)` / `dial_to_datagram(cx)` extract
+  the matching world (backing onto `Stage`/`DgramStage`/`Once`/`DgramOnce`
   dialers); calling the wrong-world dialer is a runtime error, not a silent
   fallback.
 
@@ -364,7 +369,7 @@ for layer authors:
   through tokio/system DNS — you get `(IpAddr, Option<ECH>)` and the
   resolver's modes/fallback policy for free. Call `register_domain`
   early (e.g. when your inbound protocol parses the target out of the
-  client stream, like http-proxy/vless do) so the cache warms up before
+  client stream, like http-proxy/uuid do) so the cache warms up before
   the dial happens.
 - **Modes are global singletons** (`DomainMode`, `ResolverMode` in
   `maps.rs`), set once by the resolver layer's `build()`. Layers must
@@ -383,10 +388,13 @@ for layer authors:
 ## Side-Specific Behavior
 
 `build()` receives a `BuildCx { side: Side, chains, reg }` — `Side::Inbound` or
-`Side::Outbound`, plus `chains`: the map of tag → engine slot for every tagged
-chain. Slots are pre-registered before `main` is built, so layers like
-`dispatch`/`router` can resolve a tagged engine at build time
-(`bcx.chains.get(&tag.to_lowercase())`) and clone the slot. Storing `side` in
+`Side::Outbound`, plus `chains`: the map of tag → `ChainConf` for every tagged
+chain, collected before `main` is built. Resolve on demand at build time:
+`bcx.built(tag)` builds any kind, the kind-checked `bcx.built_leg(tag)` /
+`bcx.built_branch(tag)` build only legs/branches, and
+`bcx.built_layer(name, params)` builds another layer by name from the
+registry (it inherits the caller's side/chains/registry; forwarding the
+built layer's `requires()`/`provides()` outward is your job). Storing `side` in
 your struct is not required in general (`pipe`, for example, does not keep
 it); store it if your layer behaves differently inbound and outbound.
 
@@ -477,7 +485,7 @@ Tags in use across the codebase:
 | `HTTP-PROXY` | `http-proxy` |
 | `TLS` / `CERT` | `tls`, TLS builder and certificates |
 | `H2` / `XH2` | `http2` / `xhttp2` |
-| `VLESS` / `PIPE` | `vless` / `pipe` |
+| `UUID` / `PIPE` | `uuid` / `pipe` |
 | `ROUTER` / `DISPATCH` | `router` / `dispatch` |
 | `JITTER` / `FRAG` / `PAD` / `AUTH` | `jitter`, `fragment`, `pad`, `auth` |
 

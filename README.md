@@ -46,7 +46,7 @@ A proxy engine rather than a finished VPN: a small core that runs a chain of lay
 
 ### Why
 
-In most proxy cores the protocol is tied to a transport: a new transport means re-implementing the protocol, and what the traffic looks like on the wire is decided by the author. Cray separates the two and moves every decision that shapes the traffic into configuration.
+In most proxy cores, a protocol either knows too much about its transport or reaches into transport-specific internals itself: a new transport means rewriting the protocol or piling on another hack, and how the traffic looks on the wire is the implementation author's decision. Cray separates the two: the protocol knows nothing about the transport, and every decision that shapes the traffic moves out of the code and into the configuration — headers, fingerprints, response pages, and the set of layers itself are yours to choose, not the author's.
 
 ### Principles
 
@@ -72,6 +72,9 @@ name = "main"   # entrypoint, case-insensitive, must not have a tag
 type = "tcp"
 addr = "127.0.0.1:10810"
 
+[[chains.inbound.layers]]
+type = "pipe"
+
 [[chains.outbound.layers]]
 type = "tcp"
 addr = "127.0.0.1:10811"
@@ -79,25 +82,27 @@ addr = "127.0.0.1:10811"
 
 Each chain has `name`, an optional `tag`, and one or both of `inbound.layers` / `outbound.layers`:
 
-- **`main`** is the entrypoint and is always started. The name matches case-insensitively (`main`, `MAIN`, `Main`), it must not carry a `tag`, and it must define **both** sides.
-- **every other chain must have a `tag`** (lowercased on lookup, duplicates are rejected). Tagged chains sit in a config map and are built on demand by tag (`BuildCx::built()` or the kind-checked `built_full`/`built_in_leg`/`built_out_leg`/`built_in_branch`/`built_out_branch`), then invoked by `dispatch`, `router`, or a future layer; all tagged configs are collected before `main` is built, so forward references work.
+- **`main`** is the entrypoint and is always started. The name matches case-insensitively (`main`, `MAIN`, `Main`), it must not carry a `tag`, and it may be a full chain (both sides) or a leg (one side with a protocol suffix) — classified by shape exactly like every other chain.
+- **every other chain must have a `tag`** (lowercased on lookup, duplicates are rejected). Tagged chains sit in a config map and are built on demand by tag (`BuildCx::built()` or the kind-checked `built_leg`/`built_branch`), then invoked by `dispatch`, `router`, or a future layer; all tagged configs are collected before `main` is built, so forward references work. A layer factory can likewise build another layer by name via `BuildCx::built_layer(name, params)` — it inherits the caller's side/chains/registry, and forwarding the built layer's `requires()`/`provides()` outward is the outer layer's job.
 
 A legacy flat config (`{ inbound, outbound }` at the top level, no `[[chains]]`) is still accepted and becomes a single `main` chain.
 
 How a chain is classified depends on its shape (`core/src/engine.rs`):
 
 - **both sides present → a full chain** (`Engine::Full`);
-- **one side, ending in protocol layers → a leg** (`Engine::InLeg` / `Engine::OutLeg`): a driven half-chain. It may contain its own listener/accept loop (`tcp → http2(ACCEPT) → vless` is a valid inbound leg; the driver accepts streams/datagrams and runs the terminal per connection) *and* a contiguous protocol suffix — one protocol becomes the terminal, the rest run as stages;
-- **one side, no protocol layers → a branch** (`Engine::Branch`): a plain pipeline executed via `Engine::apply`, not a connection driver. Only single-item steps are allowed — every layer gives one `Stream` or one `Datagram`, so links inside a branch may be stream→stream, datagram→datagram, stream→datagram or datagram→stream, and the first step may be nothing→stream or nothing→datagram (a source): no protocols/terminals and no listener/accept loops of its own (`Streams`/`Datagrams` givers are rejected at build).
+- **one side, ending in protocol layers → a leg** (`Engine::InLeg` / `Engine::OutLeg`): a driven half-chain. It may contain its own listener/accept loop (`tcp → http2(ACCEPT) → uuid` is a valid inbound leg; the driver accepts streams/datagrams and runs the terminal per connection) *and* a contiguous protocol suffix — one protocol becomes the terminal, the rest run as stages;
+- **one side, no protocol layers → a branch** (`Engine::Branch`): a plain pipeline executed via `Engine::apply`, not a connection driver. Only single-item steps are allowed — every layer gives one `Stream` or one `Datagram` (or `Any`, only immediately before an `Any`-taking bridge), so links inside a branch may be stream→stream, datagram→datagram, stream→datagram or datagram→stream, and the first step may be nothing→stream or nothing→datagram (a source): no protocols/terminals and no listener/accept loops of its own (`Streams`/`Datagrams` givers are rejected at build).
 
 Role follows position, there is no client/server switch. Inbound layers listen and accept, outbound layers dial.
 
 **Chain rules (full chains):**
 - ignoring `INIT` layers, the first layer must be a source/listener (`takes = Nothing`: `tcp`, `unix`, `udp`, `tun`, ...);
-- neighbouring layers must link by port (`feeds`): a single `Stream`/`Datagram` feeds a single-stream/datagram taker, `Streams` → `Stream`, `Datagrams` → `Datagram`;
+- neighbouring layers must link by port (`feeds`): a single `Stream`/`Datagram` feeds a single-stream/datagram taker, `Streams` → `Stream`, `Datagrams` → `Datagram`, anything → `Any`;
 - layers whose `gives = Done` are the protocols: they must form a contiguous suffix of their side. The engine picks one terminal from the suffixes (last inbound protocol, else last outbound one); the rest run as stages above the terminal;
-- a branch must contain **no** protocol layers, and every layer in it must give a single `Stream`/`Datagram`;
-- legs and branches may start from a layer that *takes* a `Stream`/`Datagram` instead of a source, because they are driven by somebody else.
+- a branch must contain **no** protocol layers, and every layer in it must give a single `Stream`/`Datagram` (or `Any` immediately before an `Any`-taking bridge);
+- legs and branches may start from a layer that *takes* a `Stream`/`Datagram`/`Any` instead of a source, because they are driven by somebody else.
+
+**Any ports.** A layer may also declare `takes = Any` and/or `gives = Any` (`Ports::WRAP_ANY`, `SOURCE_ANY`, `ANY_STREAM`, `ANY_DGRAM`, ...). An `Any` taker accepts either a stream or a datagram at runtime (it matches on `Input`) — e.g. a future freedom-style layer that works over TCP and UDP alike — and an `Any` giver may produce either at runtime; an `Any → Any` passthrough preserves whichever world it received. Typed downstream (`Stream`/`Datagram` takers) cannot follow an `Any` giver directly: narrow `Any` first through a bridge port (`ANY_STREAM` / `ANY_DGRAM`). The build checks enforce this: `feeds` lets anything feed an `Any` taker, while `check_gives_single` requires every dial/branch layer to hand out a single typed port unless the next layer takes `Any` (the bridge). A terminal may also take `Any` (`TERMINAL_ANY`) and match stream vs datagram at runtime; the stage pipe into it is built for whichever world is actually flowing into the preceding stage.
 
 Layers declare `requires()`/`provides()` over the context `Cx`. Keys are either typed (`key::<T>()`, name = Rust type) or named (`Key::named::<T>("...")` + `put_named`/`get_named`, same type under different names are different keys). Environments are typed by chain kind: a full chain is self-sufficient and checked internally; legs export the requirements they cannot satisfy themselves (`requires`), which the layer that builds them (e.g. `router`) substitutes into its own `requires()`; branches additionally export what they `provide`. The internal DNS is the worked example — see [docs/eng/dns.md](docs/eng/dns.md).
 
@@ -117,8 +122,8 @@ Layers declare `requires()`/`provides()` over the context `Cx`. Keys are either 
 | `fragment` | Cuts every write into smaller pieces; see [docs/eng/shaping.md](docs/eng/shaping.md). | Same, on writes of this side. |
 | `pad` | Size equalization, a pure shaper (`stages`, no keys; see [docs/eng/shaping.md](docs/eng/shaping.md)). | Same. |
 | `auth` | Frame authentication: an HMAC-SHA256 tag over every record, one shared key, no handshake; see [docs/eng/auth.md](docs/eng/auth.md). | Same (identical key on both ends). |
-| `vless` | Protocol: wraps the stream into VLESS framing — a UUID-authenticated header (TCP command), the target address, then the payload. | Protocol: unwraps VLESS framing, verifies the UUID, dials the target and pipes the two ends together. |
-| `pipe` | Terminal protocol (`cr` required, `true` or `false`): dials through the outbound `Dialer` from `Cx` and pipes both ends until EOF. With `cr = true` it also requires `ConnectRequest` in `Cx` (provided e.g. by inbound `http-proxy`) and dials that target; with `cr = false` it dials with an empty target and never looks for `ConnectRequest`. Always requires `Dialer`. | Same |
+| `uuid` | Protocol: wraps the stream in its own framing — a header authenticated by UUID (TCP command), the target address, then the payload. | Protocol: unwraps the framing, verifies the UUID, dials the target and pipes the two ends together. |
+| `pipe` | Terminal protocol (no config): dials through the outbound `Dialer` from `Cx`, spawns a bidirectional copy between the client stream and the dialed stream, and returns `Done` immediately (the relay keeps running in the spawned task). It never reads `ConnectRequest` itself — the target is whatever the outbound chain below it dials, so if those layers need one, someone upstream must put it in `Cx`. Always requires `Dialer`. | Same |
 | `dispatch` | Inbound only (`Ports::INIT`, building it outbound fails): starts the chains with `tags = [...]` in the background via `eng.run(Input::None, ...)` and passes the input through untouched (`Output::Skip`). Targets are built on demand by tag via `BuildCx::built()` (unknown tag = startup error). Note `run()` does not support branch engines yet, so dispatched targets must be full chains or legs. | — |
 | `router` | `Ports::WRAP`, `tag = "..."` (explicit tag only, no rules yet): builds the tagged engine on demand (`built()`, any kind), forwards its `requires()`/`provides()` from its own, spawns it on one end of a fresh duplex pair and returns the other end as the stream. Same caveat: the target is driven with `run()`, so branch targets are not supported yet. | `Ports::WRAP`, `tag = "..."`: hands the accepted stream plus the parent `Dialer` (cloned into the target's `Cx`) to the spawned target engine and returns `Output::Consumed`. |
 | `resolver` | — | INIT layer: initializes the global DNS map/modes and spawns the resolver loop — the sole DoH client, via the outbound branch named by `branch`. See [docs/eng/dns.md](docs/eng/dns.md). |
@@ -171,7 +176,7 @@ config = "./http2.toml"          # fingerprint only
 headers = "./http-headers.toml"  # request headers
 
 [[chains.outbound.layers]]
-type = "vless"     # protocol at the end
+type = "uuid"     # protocol at the end
 uuid = "11111111-1111-4111-8111-111111111111"   # placeholder, generate your own
 ```
 
@@ -207,7 +212,7 @@ method = "POST"
 mode = "tunnel"
 
 [[chains.inbound.layers]]
-type = "vless"
+type = "uuid"
 uuid = "11111111-1111-4111-8111-111111111111"   # the same UUID as in the outbound config
 
 [[chains.outbound.layers]]
@@ -249,7 +254,7 @@ headers = "./xhttp2-headers.toml"   # defines the session-ID and sequence header
 mode = "PacketUp"          # or "StreamUp"
 
 [[chains.outbound.layers]]
-type = "vless"
+type = "uuid"
 uuid = "11111111-1111-4111-8111-111111111111"
 ```
 
@@ -272,7 +277,7 @@ headers = "./xhttp2-headers.toml"
 mode = "PacketUp"          # must match the client
 
 [[chains.inbound.layers]]
-type = "vless"
+type = "uuid"
 uuid = "11111111-1111-4111-8111-111111111111"
 
 [[chains.outbound.layers]]
@@ -303,7 +308,6 @@ type = "http-proxy"
 
 [[chains.inbound.layers]]
 type = "pipe"
-cr = true
 
 [[chains.outbound.layers]]
 type = "tcp"
@@ -319,7 +323,7 @@ type = "tcp"
 addr = "127.0.0.1:10811"
 
 [[chains.inbound.layers]]
-type = "vless"
+type = "uuid"
 uuid = "11111111-1111-4111-8111-111111111111"
 
 [[chains.outbound.layers]]
@@ -384,7 +388,7 @@ On the server the `tls` layer takes `alpn` directly; its `config` is ignored inb
 | Path | Purpose |
 |---|---|
 | `core/` | The engine: layer contract (`Layer`), ports (`Stream`/`Datagram` worlds, cross-world bridges, `Any` kinds), `Registry`, chain/engine building and validation (`Full`/`InLeg`/`OutLeg`/`Branch`), the `drive` runner, `Cx` (typed and named keys), bounded maps (`BoundedMap`/`BoundedDashMap`) and datagram listening. Knows no layer names. |
-| `layers/` | All layers, grouped by kind: `transport/` (`tls`, `http2`, `xhttp2`), `proxy/` (`http-proxy`), `protocol/` (`vless`, `pipe`), `wrappers/` (`jitter`, `fragment`, `pad`, `auth`), plus `tcp`, `unix`, `udp`, `tun`, `dispatch` and `router` at the crate root, `crypto/`, `fingerprint/` builders and `profiles/` loading. A new layer is one file with a `submit_layer!(...)` line — registration is automatic (inventory), there is no central registry to edit. |
+| `layers/` | All layers, grouped by kind: `transport/` (`tls`, `http2`, `xhttp2`), `proxy/` (`http-proxy`), `protocol/` (`uuid`, `pipe`), `wrappers/` (`jitter`, `fragment`, `pad`, `auth`), plus `tcp`, `unix`, `udp`, `tun`, `dispatch` and `router` at the crate root, `crypto/`, `fingerprint/` builders and `profiles/` loading. A new layer is one file with a `submit_layer!(...)` line — registration is automatic (inventory), there is no central registry to edit. |
 | `cray/` | The binary: parses args, registers layers, builds the engine, runs. |
 | `conf/` | Example configs and profiles; `conf/fingerprint/` holds browser presets generated from wreq-util. |
 | `tools/` | `fetch_wreq_profiles.sh` downloads the wreq-util sources, `gen.py` turns them into `conf/fingerprint/`. |
@@ -405,7 +409,7 @@ cd conf          # profile paths such as ./tls.toml are relative to the working 
 
 The example configs and profiles live in [`conf/`](conf/).
 
-Generate your own UUID with `cargo run -p cray --bin gen_uuid` and put it into the `uuid` field of the `vless` layer on both sides. The UUIDs in the examples are placeholders, do not use them.
+Generate your own UUID with `cargo run -p cray --bin gen_uuid` and put it into the `uuid` field of the `uuid` layer on both sides. The UUIDs in the examples are placeholders, do not use them.
 
 ### Logging
 
@@ -416,7 +420,7 @@ RUST_LOG=info ./cray --config server.toml
 RUST_LOG=info,TLS=debug,FRAG=trace ./cray --config client.toml
 ```
 
-Tags (one per layer, plus core tags): `MAIN`, `CHAIN`, `BRANCH`, `DIALER`, `TCP`, `UNIX`, `UDP`, `UOL`, `TUN`, `HTTP-PROXY`, `TLS`, `CERT`, `H2`, `XH2`, `VLESS`, `PIPE`, `ROUTER`, `DISPATCH`, `JITTER`, `FRAG`, `PAD`, `AUTH`. Lifecycle and the access log (listening, accepted connections, dials, upstream targets, leg handoffs) go to `info`; per-connection details stay at `debug` and `trace`.
+Tags (one per layer, plus core tags): `MAIN`, `CHAIN`, `BRANCH`, `DIALER`, `TCP`, `UNIX`, `UDP`, `UOL`, `TUN`, `HTTP-PROXY`, `TLS`, `CERT`, `H2`, `XH2`, `UUID`, `PIPE`, `ROUTER`, `DISPATCH`, `JITTER`, `FRAG`, `PAD`, `AUTH`. Lifecycle and the access log (listening, accepted connections, dials, upstream targets, leg handoffs) go to `info`; per-connection details stay at `debug` and `trace`.
 
 ---
 
@@ -424,21 +428,25 @@ Tags (one per layer, plus core tags): `MAIN`, `CHAIN`, `BRANCH`, `DIALER`, `TCP`
 
 ### Working
 
-- Layers `tcp`, `unix`, `udp`, `tun`, `http-proxy`, `tls`, `http2`, `xhttp2`, `pipe` and `vless`, the `jitter`, `fragment`, `pad` and `auth` wrappers, plus `dispatch` and `router` by tag, and the internal DNS (`resolver`/`forwarder`, see [docs/eng/dns.md](docs/eng/dns.md)).
+- Layers `tcp`, `unix`, `udp`, `tun`, `http-proxy`, `tls`, `http2`, `xhttp2`, `pipe` and `uuid`, the `jitter`, `fragment`, `pad` and `auth` wrappers, plus `dispatch` and `router` by tag, and the internal DNS (`resolver`/`forwarder`, see [docs/eng/dns.md](docs/eng/dns.md)).
 - Multiple `[[chains]]` with `dispatch`: `main` starts tagged chains by name. Tagged chains are classified automatically: full chain, leg (`InLeg`/`OutLeg`) when one-sided with protocols, branch when one-sided without protocols.
 - Building inbound and outbound chains from the config and validating ports/links and `Cx` requirements — stream and datagram worlds, cross-world single-stream/datagram links, and bounded session maps (`BoundedMap`/`BoundedDashMap`, e.g. the UDP listener's 1000-session cap with drop-newcomer).
 - `http2`: a profiled HTTP/2 client with `tunnel` (one streamed request) and `unary` (one request per write, e.g. DoH) modes, and a server with configurable responses and rejections; fingerprint and headers are separate files; see [docs/eng/http2.md](docs/eng/http2.md).
 - `xhttp2`: upload and download split across separate HTTP/2 requests, correlated by a session-ID header of your choice. `StreamUp` streams the upload in one `POST`; `PacketUp` sends it as ordered `POST` packets restored by a per-session reorder buffer, and has been run through Cloudflare and nginx. Idle and never-paired sessions are expired by a background GC. See [docs/eng/xhttp2.md](docs/eng/xhttp2.md).
 - `auth`: per-frame HMAC-SHA256 authentication; see [docs/eng/auth.md](docs/eng/auth.md).
-- `vless`: TCP command with UUID authentication.
+- `uuid`: TCP command with UUID authentication.
 
 ### Known limitations
 
-> ⚠️ `vless` follows the VLESS header layout only partly and is **not interoperable** with Xray, sing-box or other VLESS clients yet. Differences: domain and IPv6 address types use the SOCKS5-style codes 3 and 4 (VLESS uses 2 and 3), the server sends no response header, request addons are assumed to be empty, and only the TCP command is supported. A Cray client works with a Cray server. The UUID is the only credential, and there is no replay protection yet.
+> ⚠️ Layers named after other people's protocols (`xhttp2`, `vless`, and the like) will **never be compatible** with Xray, sing-box, or other implementations. The differences are not in header details — they are architectural.
+>
+> In Cray, a layer neither knows nor needs to know what sits below it: a protocol runs on top of any transport, and a transport below any protocol. In Xray it is the opposite — protocol and transport are hard-bound to each other. Its XHTTP, for example, puts session identifiers and sequence numbers straight into the request path (`/tun/<session-id>/<seq>`), because it knows the shape of its own implementation. Reproducing something like that in Cray would mean either moving everything into the config or hacking inside the layers — and doing the exact opposite of how the engine is built is not something I will do.
+>
+> Xray-compatible layers could technically be made, but there is hardly any point in them: a working chain would degenerate into a single rigid `tcp → tls → uuid` bundle on the Cray side and lose everything Cray exists for — the freedom to swap layers below and above a protocol, to add padding, auth, fragmentation, and other wrappers. Xray has its own framing for that, and it cannot parse anyone else's wrappers. There are many reasons, but the main one is the architecture.
 
 - `auth` v1 carries only the tag: no replay protection yet.
 - `xhttp2` `PacketUp`: out-of-order packets go into a bounded per-session reorder buffer (default cap 100 pending packets; past the cap the packet is rejected and the session dropped). The session/pairing tables deliberately have no count limit — the background GC (15 s sweep / 30 s idle) is what bounds them, and that is considered enough. Every write goes out as its own request immediately — write-through by design, no write buffering.
-- TLS and HTTP/2 presets in `conf/fingerprint/` are generated by a script and may contain mistakes. Fields that stock btls cannot express (ML-DSA signature algorithms, `grease_sigalgs_enabled`, `random_aes_hw_override`, PSK) are left out; see [conf/fingerprint/README.md](conf/fingerprint/README.md).
+- TLS and HTTP/2 presets in `conf/fingerprint/` are generated by a script and may contain mistakes. Only a few fields cannot be expressed and are left out (see [conf/fingerprint/README.md](conf/fingerprint/README.md)): the `TLS_AES_*_CCM*` ciphers (okhttp3_13), `pre_shared_key` (it needs a client session cache), and Firefox's `random_aes_hw_override` (a fork-btls API with no equivalent here; `aes_hw_override` itself is parsed but currently a no-op). Everything else — ML-DSA signature algorithms, `grease_sigalgs_enabled`, `psk_dhe_ke`, ECH GREASE — is supported.
 
 ### Later
 

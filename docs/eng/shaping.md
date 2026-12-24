@@ -29,7 +29,7 @@ stages = [
 ]
 
 [[outbound.layers]]
-type = "vless"
+type = "uuid"
 uuid = "11111111-1111-4111-8111-111111111111"
 ```
 
