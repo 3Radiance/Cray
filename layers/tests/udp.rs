@@ -162,17 +162,11 @@ impl Layer for DialTerm {
             let _ = up.read_to_end(&mut tmp).await;
             let dialer = cx
                 .get::<Dialer>()
-                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?
-                .clone();
-            // outbound udp has a fixed addr: the target is ignored.
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
+            // outbound udp has a fixed addr: no target to pass.
             let mut d = dialer
-                .dial_to_datagram(
-                    cx,
-                    Some(ConnectRequest {
-                        addr: "127.0.0.1".into(),
-                        port: 0,
-                    }),
-                )
+                .dial_to_datagram(cx)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
             let mut buf = [0u8; 64];

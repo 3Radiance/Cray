@@ -94,7 +94,7 @@ impl Layer for FakeDial {
     }
 }
 
-/// TERMINAL for inbound legs (vless-server style): consumes the handed stream,
+/// TERMINAL for inbound legs (uuid-server style): consumes the handed stream,
 /// dials out through the runtime Dialer and records what went both ways.
 struct LegTerm;
 impl Layer for LegTerm {
@@ -111,17 +111,13 @@ impl Layer for LegTerm {
             s.read_to_end(&mut buf).await?;
             let dialer = cx
                 .get::<Dialer>()
-                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?
-                .clone();
-            let mut w = dialer
-                .dial_to(
-                    cx,
-                    Some(ConnectRequest {
-                        addr: "example.com".into(),
-                        port: 443,
-                    }),
-                )
-                .await?;
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
+            cx.put(ConnectRequest {
+                addr: "example.com".into(),
+                port: 443,
+            });
+            let mut w = dialer.dial_to_stream(cx).await?;
             w.write_all(&buf).await?;
             w.shutdown().await?;
             let mut resp = Vec::new();
@@ -154,17 +150,13 @@ impl Layer for OutTerm {
             let mut up = i.stream()?;
             let dialer = cx
                 .get::<Dialer>()
-                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?
-                .clone();
-            let mut w = dialer
-                .dial_to(
-                    cx,
-                    Some(ConnectRequest {
-                        addr: "example.com".into(),
-                        port: 443,
-                    }),
-                )
-                .await?;
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
+            cx.put(ConnectRequest {
+                addr: "example.com".into(),
+                port: 443,
+            });
+            let mut w = dialer.dial_to_stream(cx).await?;
             w.write_all(b"ping").await?;
             w.shutdown().await?;
             let mut resp = Vec::new();
@@ -240,7 +232,7 @@ impl Layer for CrWrap {
 }
 
 /// WRAP layer putting a fake `ConnectRequest` and declaring it — stands in
-/// for a real inbound protocol (vless/http-proxy) in the main head.
+/// for a real inbound protocol (uuid/http-proxy) in the main head.
 struct FakeCr;
 impl Layer for FakeCr {
     fn ports(&self) -> Ports {

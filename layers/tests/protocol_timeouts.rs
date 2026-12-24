@@ -21,7 +21,7 @@ fn lock_mu() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// Drop leftovers from a previous test in this process: a parked far end
-/// (e.g. the silent upstream of the vless-client test, still holding
+/// (e.g. the silent upstream of the uuid-client test, still holding
 /// handshake bytes) must never be mistaken for this test's dial.
 fn reset_statics() {
     *SRC_STREAM.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -110,10 +110,10 @@ fn build(toml_text: &str) -> Arc<Engine> {
     build_chains(&cfg, &reg()).unwrap()
 }
 
-/// Server-side vless: peer connects and stays silent. The handshake must be
+/// Server-side uuid: peer connects and stays silent. The handshake must be
 /// cut by the entry timeout and the stream dropped.
 #[tokio::test]
-async fn vless_server_silent_peer_times_out() {
+async fn uuid_server_silent_peer_times_out() {
     let _g = lock_mu();
     reset_statics();
     let mut peer = seed_src();
@@ -126,7 +126,7 @@ name = "main"
 [[chains.inbound.layers]]
 type = "silentsrc"
 [[chains.inbound.layers]]
-type = "vless"
+type = "uuid"
 uuid = "11111111-1111-4111-8111-111111111111"
 timeout = 1
 [[chains.outbound.layers]]
@@ -159,11 +159,11 @@ type = "fakedial"
     );
 }
 
-/// Client-side vless: upstream accepts the dial but never drains the wire,
+/// Client-side uuid: upstream accepts the dial but never drains the wire,
 /// so the handshake write blocks. The outbound terminal call must time out,
 /// not hang forever.
 #[tokio::test]
-async fn vless_client_silent_server_times_out() {
+async fn uuid_client_silent_server_times_out() {
     let _g = lock_mu();
     reset_statics();
     let mut peer = seed_src();
@@ -180,7 +180,7 @@ type = "http-proxy"
 [[chains.outbound.layers]]
 type = "silentdial"
 [[chains.outbound.layers]]
-type = "vless"
+type = "uuid"
 uuid = "11111111-1111-4111-8111-111111111111"
 timeout = 1
 "#,
@@ -239,7 +239,6 @@ name = "main"
 type = "silentsrc"
 [[chains.inbound.layers]]
 type = "pipe"
-cr = false
 timeout = 1
 [[chains.outbound.layers]]
 type = "fakedial"
