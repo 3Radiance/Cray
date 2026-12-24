@@ -6,9 +6,10 @@
   # Windows is intentionally absent for now: the core is linux-tied in
   # several places.
   #
-  # Usage:
-  #   nix develop -f flake.multi.nix            # linux FHS shell (default)
-  #   nix develop -f flake.multi.nix#android    # android shell
+  # Usage (this file is reached through the multi/flake.nix symlink,
+  # because a flake must live in a directory as flake.nix):
+  #   nix develop ./multi            # linux FHS shell (default)
+  #   nix develop ./multi#android    # android shell
   #
   # Static musl build (inside the linux shell, env already exported):
   #   cargo build --release --target x86_64-unknown-linux-musl
