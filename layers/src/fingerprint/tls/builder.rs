@@ -4,7 +4,8 @@ use crate::profiles::{Http2Config, TlsConfig};
 use anyhow::Result;
 use btls::error::ErrorStack;
 use btls::ssl::{
-    AlpnError, Ssl, SslConnector, SslContext, SslContextBuilder, SslMethod, SslOptions, Tls13Cipher,
+    AlpnError, NameType, Ssl, SslConnector, SslContext, SslContextBuilder, SslMethod, SslOptions,
+    SslSessionCacheMode, Tls13Cipher,
 };
 use btls_sys::SSL_add_application_settings;
 use foreign_types_shared::ForeignType;
@@ -47,6 +48,15 @@ pub fn tls_builder(profile_path: &str) -> Result<SslConnector> {
     // SslContextBuilder); validate the profile here and apply per-Ssl in
     // client_handshake next to set_alps.
     tls.parse_key_shares()?;
+    builder.set_session_cache_mode(SslSessionCacheMode::CLIENT);
+    let callback_profile = profile_path.to_string();
+    builder.set_client_session_callback(move |ssl, session| {
+        let sni = ssl
+            .servername(NameType::HOST_NAME)
+            .unwrap_or_default()
+            .to_string();
+        crate::profiles::store_client_session(&callback_profile, sni, session);
+    });
 
     let connector = builder.build();
 

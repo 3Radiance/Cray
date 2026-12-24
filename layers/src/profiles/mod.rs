@@ -10,7 +10,7 @@ use crate::fingerprint::http2::builder::http2_builder;
 use crate::fingerprint::tls::builder::{set_alpn_select_callback, tls_builder};
 use crate::fingerprint::tls::cert::CertPair;
 use anyhow::Result;
-use btls::ssl::{SslAcceptor, SslConnector, SslMethod};
+use btls::ssl::{ClientSession, SslAcceptor, SslConnector, SslMethod};
 use cray_core::log_tag;
 use dashmap::DashMap;
 use std::sync::{Arc, OnceLock};
@@ -36,6 +36,23 @@ fn http2_cache() -> &'static DashMap<ProfileKey, Arc<Http2Config>> {
 fn tls_connector_cache() -> &'static DashMap<ProfileKey, Arc<SslConnector>> {
     static CACHE: OnceLock<DashMap<ProfileKey, Arc<SslConnector>>> = OnceLock::new();
     CACHE.get_or_init(DashMap::new)
+}
+
+fn client_session_cache() -> &'static DashMap<(ProfileKey, String), ClientSession> {
+    static CACHE: OnceLock<DashMap<(ProfileKey, String), ClientSession>> = OnceLock::new();
+    CACHE.get_or_init(DashMap::new)
+}
+
+pub fn cached_client_session(profile_path: &str, sni: &str) -> Option<ClientSession> {
+    client_session_cache()
+        .get(&(profile_path.to_string(), sni.to_string()))
+        .map(|s| s.clone())
+}
+
+pub fn store_client_session(profile_path: &str, sni: String, session: ClientSession) {
+    if !sni.is_empty() {
+        client_session_cache().insert((profile_path.to_string(), sni), session);
+    }
 }
 
 fn http2_builder_cache() -> &'static DashMap<ProfileKey, Arc<::http2::client::Builder>> {

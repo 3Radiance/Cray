@@ -3,7 +3,8 @@ use crate::fingerprint::tls::{
     cert::CertPair,
 };
 use crate::profiles::{
-    get_http2_for_alps, get_or_build_tls_connector, get_or_load_tls_acceptor, get_tls,
+    cached_client_session, get_http2_for_alps, get_or_build_tls_connector,
+    get_or_load_tls_acceptor, get_tls,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use btls::ssl::{NameType, SniError, Ssl, SslAcceptor, SslContext, SslMethod};
@@ -110,14 +111,16 @@ where
 
     let connector = get_or_build_tls_connector(tls_path)?;
     let config = get_tls(tls_path)?;
-    let mut ssl = connector.configure()?.into_ssl(sni)?;
+    let mut connect_cfg = connector.configure()?;
+    if let Some(session) = cached_client_session(tls_path, sni) {
+        connect_cfg.set_client_session(session);
+    }
+    let mut ssl = connect_cfg.into_ssl(sni)?;
     set_key_shares(&mut ssl, &config)?;
     set_ech_grease(&mut ssl, &config)?;
     if config.alps == Some(true) {
         let http2_path = http2_path.ok_or_else(|| {
-            anyhow::anyhow!(
-                "tls profile '{tls_path}' enables 'alps' but the layer has no 'http2_path'"
-            )
+            anyhow::anyhow!("tls profile '{tls_path}' enables 'alps' but the layer has no 'http2'")
         })?;
         let http2 = get_http2_for_alps(http2_path)?;
         set_alps(&mut ssl, http2, config);
@@ -125,7 +128,13 @@ where
     let boxed_wire: BoxedStream = Box::pin(wire);
     let mut remote = SslStream::new(ssl, boxed_wire)?;
     Pin::new(&mut remote).connect().await?;
-    log_tag!(trace, "TLS", "TLS client handshake completed for {}", sni);
+    log_tag!(
+        trace,
+        "TLS",
+        "TLS client handshake completed for {} (session resumed: {})",
+        sni,
+        remote.ssl().session_reused()
+    );
     Ok(Box::pin(remote))
 }
 
@@ -184,7 +193,7 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
         Side::Outbound => {
             if cfg.sni.is_none() || cfg.config.is_none() {
                 bail!(
-                    "tls outbound requires 'sni' and 'tls_path' (+ 'http2_path' when the profile enables alps)"
+                    "tls outbound requires 'sni' and 'config' (+ 'http2' when the profile enables alps)"
                 );
             }
             let tls_path = cfg.config.as_deref().expect("checked above");
@@ -194,7 +203,7 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
             if tls.alps == Some(true) {
                 match cfg.http2.as_deref() {
                     None => bail!(
-                        "tls profile '{tls_path}' enables 'alps' but the layer has no 'http2_path'"
+                        "tls profile '{tls_path}' enables 'alps' but the layer has no 'http2'"
                     ),
                     Some(hp) => {
                         get_http2_for_alps(hp)?;
