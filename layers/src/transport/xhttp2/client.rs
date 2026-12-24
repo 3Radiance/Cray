@@ -56,7 +56,7 @@ async fn stream_up(wire: BoxedStream, xh2: &XH2) -> Result<BoxedStream> {
         .method(xh2.method.clone())
         .uri(format!("https://{}{}", xh2.authority, xh2.path));
     for (k, v) in headers.apply_http_headers(&xh2.method, &HeaderMap::new())? {
-        if v == "id" {
+        if v == "$id" {
             post_req = post_req.header(k.as_str(), &sid);
         } else {
             post_req = post_req.header(k.as_str(), v.as_ref());
@@ -66,7 +66,7 @@ async fn stream_up(wire: BoxedStream, xh2: &XH2) -> Result<BoxedStream> {
         .method("GET")
         .uri(format!("https://{}{}", xh2.authority, xh2.path));
     for (k, v) in headers.apply_http_headers(&Method::GET, &HeaderMap::new())? {
-        if v == "id" {
+        if v == "$id" {
             get_req = get_req.header(k.as_str(), &sid);
         } else {
             get_req = get_req.header(k.as_str(), v.as_ref());
@@ -119,7 +119,7 @@ async fn packet_up(wire: BoxedStream, xh2: &XH2) -> Result<BoxedStream> {
         .method("GET")
         .uri(format!("https://{}{}", xh2.authority, xh2.path));
     for (k, v) in headers.apply_http_headers(&Method::GET, &HeaderMap::new())? {
-        if v == "id" {
+        if v == "$id" {
             get_req = get_req.header(k.as_str(), &sid);
         } else {
             get_req = get_req.header(k.as_str(), v.as_ref());
@@ -387,9 +387,9 @@ fn build_post(headers: &Xh2HeadersConfig, xh2: &XH2, sid: &str, seq: &str) -> Re
         .method(&xh2.method)
         .uri(format!("https://{}{}", xh2.authority, xh2.path));
     for (k, v) in headers.apply_http_headers(&xh2.method, &HeaderMap::new())? {
-        if v == "id" {
+        if v == "$id" {
             req = req.header(k.as_str(), sid);
-        } else if v == "seq" {
+        } else if v == "$seq" {
             req = req.header(k.as_str(), seq);
         } else {
             req = req.header(k.as_str(), v.as_ref())

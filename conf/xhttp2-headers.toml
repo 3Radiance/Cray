@@ -2,7 +2,7 @@
 # Fingerprint (SETTINGS, priorities) lives in http2.toml / conf/fingerprint/*.
 
 [http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 
 # PacketUp reliability (client side only; must match the server's reject_status).
 # Transient uplink POST failures (any non-200 except reject_status, transport
@@ -14,11 +14,11 @@
 # gc_interval_secs = 15  # session GC sweep interval, seconds (default 15)
 # gc_timeout_secs = 30   # idle timeout for GC expiry, seconds (default 30)
 
-# "id" is required on both legs; "seq" is required on the uplink in PacketUp mode.
+# "$id" is required on both legs; "$seq" is required on the uplink in PacketUp mode.
 # Do not put content-type = "application/grpc" on the downlink (GET).
 [uplink.http_headers]
-"x-session-id" = "id"
-"x-seq" = "seq"
+"x-session-id" = "$id"
+"x-seq" = "$seq"
 
 # Keep the tunnel GET out of CDN caches and unbuffered.
 [downlink.response.http_headers]

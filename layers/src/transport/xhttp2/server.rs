@@ -32,7 +32,7 @@ fn build_response(
         if k == http::header::CONTENT_TYPE {
             content_type = true;
         }
-        if v == "id" {
+        if v == "$id" {
             b = b.header(k.as_str(), sid);
         } else {
             b = b.header(k.as_str(), v.as_ref());
@@ -78,7 +78,7 @@ pub async fn server_handshake(
 fn find_id_header(cfg: &Xh2HeadersConfig, method: &Method) -> Result<String> {
     cfg.apply_http_headers(method, &HeaderMap::new())?
         .into_iter()
-        .find(|(_, v)| v == "id")
+        .find(|(_, v)| v == "$id")
         .map(|(k, _)| k.as_str().to_owned())
         .ok_or(anyhow!("XH2 requires an id header"))
 }
@@ -475,9 +475,9 @@ fn get_or_gen_session(sid: &String, cfg: &Xh2HeadersConfig) -> Option<Arc<Sessio
 fn find_seq_header(cfg: &Xh2HeadersConfig, method: &Method) -> Result<String> {
     cfg.apply_http_headers(method, &HeaderMap::new())?
         .into_iter()
-        .find(|(_, v)| v == "seq")
+        .find(|(_, v)| v == "$seq")
         .map(|(k, _)| k.as_str().to_owned())
-        .ok_or(anyhow!("XH2 requires an seq header"))
+        .ok_or(anyhow!("XH2 requires a $seq header"))
 }
 
 async fn packet_up(plain: BoxedStream, h2: &XH2) -> Result<BoxedIncomingStream> {

@@ -111,6 +111,12 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     let (Some(path), Some(host), Some(method)) = (cfg.path, cfg.host, cfg.method) else {
         bail!("XHTTP2 requires 'path', 'host' and 'method'");
     };
+    let mode = match cfg.mode.as_deref() {
+        Some("StreamUp") => Mode::StreamUP,
+        Some("PacketUp") => Mode::PacketUP,
+        Some(m) => bail!("unknown mode {m}"),
+        None => bail!("need mode"),
+    };
 
     let Some(fingerprint) = cfg.config else {
         bail!("XHTTP2 requires 'config' (fingerprint profile path)");
@@ -130,32 +136,39 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     get_http2(&fingerprint).map_err(|e| anyhow!("xhttp2 fingerprint '{fingerprint}': {e:#}"))?;
     let h = get_xh2_headers(&headers_path)
         .map_err(|e| anyhow!("xhttp2 headers '{headers_path}': {e:#}"))?;
-    if !h
-        .apply_http_headers(&method, &HeaderMap::new())?
-        .into_iter()
-        .any(|(_, v)| v == "id")
-    {
-        bail!("XHTTP2 needs a header with the value id ({method} / uplink)");
+    match mode {
+        Mode::StreamUP => {
+            if !h
+                .apply_http_headers(&method, &HeaderMap::new())?
+                .into_iter()
+                .any(|(_, v)| v == "$id")
+            {
+                bail!("XHTTP2 needs a header with the value $id ({method} / uplink)");
+            }
+        }
+
+        Mode::PacketUP => {
+            let uplink = h.apply_http_headers(&method, &HeaderMap::new())?;
+            if !uplink.iter().any(|(_, v)| v == "$id") {
+                bail!("XHTTP2 needs a header with the value $id ({method} / uplink)");
+            }
+            if !uplink.iter().any(|(_, v)| v == "$seq") {
+                bail!("XHTTP2 needs a header with the value $seq ({method} / uplink)");
+            }
+        }
     }
     if !h
         .apply_http_headers(&Method::GET, &HeaderMap::new())?
         .into_iter()
-        .any(|(_, v)| v == "id")
+        .any(|(_, v)| v == "$id")
     {
-        bail!("XHTTP2 needs a header with the value id (GET / downlink)");
+        bail!("XHTTP2 needs a header with the value $id (GET / downlink)");
     }
 
     if bcx.side == Side::Outbound {
         get_or_build_http2(&fingerprint)
             .map_err(|e| anyhow!("xhttp2 profile '{fingerprint}': {e:#}"))?;
     }
-
-    let mode = match cfg.mode.as_deref() {
-        Some("StreamUp") => Mode::StreamUP,
-        Some("PacketUp") => Mode::PacketUP,
-        Some(m) => bail!("unknown mode {m}"),
-        None => bail!("need mode"),
-    };
 
     Ok(Box::new(XH2 {
         method,

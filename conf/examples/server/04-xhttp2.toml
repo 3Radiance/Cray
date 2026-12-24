@@ -1,6 +1,6 @@
 # xhttp2 server side for client/04-xhttp2-no-dns-leak.toml.
 # Replace the cert paths with real ones; keep the headers profile in
-# sync with the client's (same "id"/"seq" header mapping).
+# sync with the client's (same "$id"/"$seq" header mapping).
 # Profile paths are relative to the repo root.
 
 [[chains]]
