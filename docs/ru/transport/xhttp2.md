@@ -13,43 +13,43 @@
 
 ---
 
-## Кастомный заголовок Session ID (`id`)
+## Кастомный заголовок Session ID (`$id`)
 
-Слой `xhttp2` **не навязывает фиксированное имя заголовка** для Session ID. Имя заголовка полностью определяется через профиль заголовков (`headers`) — второй файл конфигурации, в котором лежат только HTTP-заголовки и ноги; фингерпринт соединения (SETTINGS, приоритеты) живёт отдельно в файле `config` (см. [http2.md](http2.md)). В профиле заголовков в таблице `[http_headers]` для нужного заголовка указывается специальное значение `"id"`:
+Слой `xhttp2` **не навязывает фиксированное имя заголовка** для Session ID. Имя заголовка полностью определяется через профиль заголовков (`headers`) — второй файл конфигурации, в котором лежат только HTTP-заголовки и ноги; фингерпринт соединения (SETTINGS, приоритеты) живёт отдельно в файле `config` (см. [http2.md](http2.md)). В профиле заголовков в таблице `[http_headers]` для нужного заголовка указывается специальное значение `"$id"`:
 
 ```toml
 # conf/xhttp2-headers.toml
 [http_headers]
-"x-session-id" = "id"          # Сюда Cray подставит сгенерированный Session ID
+"x-session-id" = "$id"          # Сюда Cray подставит сгенерированный Session ID
 "user-agent"   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 "accept"       = "*/*"
 ```
 
 ### Как это работает:
-- **Значение `"id"`** — это маркер для Cray.
+- **Значение `"$id"`** — это маркер для Cray.
 - **На клиенте (`outbound`):** перед отправкой запросов `POST` и `GET` слой генерирует случайный 32-значный hex идентификатор (`sid`) и подставляет его значением в указанный заголовок.
-- **На сервере (`inbound`):** сервер находит в профиле заголовков заголовок, у которого значение `"id"`, и извлекает Session ID из входящих запросов клиента для корреляции пары `POST` и `GET`.
+- **На сервере (`inbound`):** сервер находит в профиле заголовков заголовок, у которого значение `"$id"`, и извлекает Session ID из входящих запросов клиента для корреляции пары `POST` и `GET`.
 - **Имя заголовка может быть любым допустимым HTTP-заголовком**, например:
-  - `"x-session-id" = "id"`
-  - `"x-correlation-id" = "id"`
-  - `"sec-ch-ua-session" = "id"`
-- **⚠️ Требование:** и клиенту, и серверу в своём файле заголовков **обязательно** нужно иметь заголовок со значением `"id"` как для upload-ноги (метод слоя), так и для download-ноги (`GET`). Заголовок ищется в секции соответствующей ноги (`[uplink]`/`[downlink]`), а при её отсутствии — в общем наборе `headers_order`/`[http_headers]` того же файла заголовков. Если в какой-то ноге заголовок со значением `"id"` не найден, конфигурация слоя не соберётся с ошибкой `XHTTP2 needs a header with the value id (.../uplink|downlink)`.
+  - `"x-session-id" = "$id"`
+  - `"x-correlation-id" = "$id"`
+  - `"sec-ch-ua-session" = "$id"`
+- **⚠️ Требование:** и клиенту, и серверу в своём файле заголовков **обязательно** нужно иметь заголовок со значением `"$id"` как для upload-ноги (метод слоя), так и для download-ноги (`GET`). Заголовок ищется в секции соответствующей ноги (`[uplink]`/`[downlink]`), а при её отсутствии — в общем наборе `headers_order`/`[http_headers]` того же файла заголовков. Если в какой-то ноге заголовок со значением `"$id"` не найден, конфигурация слоя не соберётся с ошибкой `XHTTP2 needs a header with the value $id (.../uplink|downlink)`.
 
 ---
 
-## Заголовок порядкового номера (`seq`, только PacketUp)
+## Заголовок порядкового номера (`$seq`, только PacketUp)
 
-В режиме `PacketUp` в профиле заголовков для upload-ноги нужен ещё один заголовок со специальным значением `"seq"`. Клиент подставляет в него порядковый номер пакета (десятичное `u64`, начиная с `0`, плюс один на каждый `POST`), а сервер по нему восстанавливает порядок:
+В режиме `PacketUp` в профиле заголовков для upload-ноги нужен ещё один заголовок со специальным значением `"$seq"`. Клиент подставляет в него порядковый номер пакета (десятичное `u64`, начиная с `0`, плюс один на каждый `POST`), а сервер по нему восстанавливает порядок:
 
 ```toml
 [uplink.http_headers]
-"x-session-id" = "id"
-"x-seq"        = "seq"
+"x-session-id" = "$id"
+"x-seq"        = "$seq"
 ```
 
-- Имя заголовка любое, как и для `id`.
+- Имя заголовка любое, как и для `$id`.
 - Номер есть только у upload-ноги; у `GET` его нет.
-- Сервер: если у upload-ноги нет заголовка `"seq"`, соединение завершается ошибкой `XH2 requires an seq header` (проверяется при приёме соединения, а не при старте). Клиент: ничего не проверяется, но без заголовка сервер отклонит каждый `POST`, поэтому профили заголовков на обеих сторонах нужно держать согласованными.
+- **Проверка при сборке (PacketUp):** обе стороны требуют **оба** заголовка — `$id` и `$seq` — на upload-ноге (плюс `$id` на download-ноге); профиль без любого из них не собирается (`XHTTP2 needs a header with the value $seq (POST / uplink)`). Профили заголовков на обеих сторонах нужно держать согласованными.
 - Запрос без `seq` или с нечисловым значением отклоняется как любой другой некорректный запрос (см. [«Отказы»](#отказы)).
 
 ---
@@ -58,26 +58,76 @@
 
 Слой `xhttp2` настраивается одинаково просто как на клиенте, так и на сервере:
 
-```toml
-# Клиент (outbound)
-[[outbound.layers]]
-type = "xhttp2"
-host = "example.com"
-path = "/split-tun"
-method = "POST"
-config = "conf/http2.toml"             # фингерпринт: SETTINGS, приоритеты
-headers = "conf/xhttp2-headers.toml"   # заголовки + ноги uplink/downlink
-mode = "StreamUp"   # или "PacketUp"
+Клиент (полная цепочка; пути профилей — от корня репозитория):
 
-# Сервер (inbound)
-[[inbound.layers]]
+```toml
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10810"
+
+[[chains.inbound.layers]]
+type = "http-proxy"
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "domain.com:443"
+
+[[chains.outbound.layers]]
+type = "tls"
+sni = "domain.com"
+config = "conf/fingerprint/chrome/v153/tls.toml"
+http2 = "conf/fingerprint/chrome/v153/http2.toml"
+
+[[chains.outbound.layers]]
 type = "xhttp2"
-host = "example.com"
-path = "/split-tun"
+host = "domain.com"
+path = "/tun"
 method = "POST"
-config = "conf/http2.toml"
+config = "conf/fingerprint/chrome/v153/http2.toml"   # фингерпринт: SETTINGS, приоритеты
+headers = "conf/xhttp2-headers.toml"                  # заголовки + ноги uplink/downlink
+mode = "PacketUp"   # или "StreamUp"
+
+[[chains.outbound.layers]]
+type = "uuid"
+uuid = "11111111-1111-4111-8111-111111111111"   # заглушка — сгенерируйте свой
+```
+
+Сервер (парная inbound-сторона; замените пути сертификатов на реальные):
+
+```toml
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "0.0.0.0:443"
+
+[[chains.inbound.layers]]
+type = "tls"
+certs = [
+    { sni = "domain.com", cert = "/path/to/fullchain.pem", key = "/path/to/privkey.pem" },
+]
+default = "domain.com"
+alpn = ["h2"]
+
+[[chains.inbound.layers]]
+type = "xhttp2"
+host = "domain.com"
+path = "/tun"
+method = "POST"
+config = "conf/fingerprint/chrome/v153/http2.toml"
 headers = "conf/xhttp2-headers.toml"
-mode = "StreamUp"   # или "PacketUp"
+mode = "PacketUp"
+
+[[chains.inbound.layers]]
+type = "uuid"
+uuid = "11111111-1111-4111-8111-111111111111"
+
+[[chains.outbound.layers]]
+type = "tcp"          # без addr: дозванивается до цели, распарсенной uuid
 ```
 
 ### Параметры
@@ -104,7 +154,7 @@ mode = "StreamUp"   # или "PacketUp"
 headers_order = ["x-session-id", "user-agent", "content-type"]
 
 [uplink.http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 "user-agent" = "Mozilla/5.0"
 "content-type" = "application/grpc"
 
@@ -112,7 +162,7 @@ headers_order = ["x-session-id", "user-agent", "content-type"]
 headers_order = ["x-session-id", "user-agent"]
 
 [downlink.http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 "user-agent" = "Mozilla/5.0"
 ```
 
@@ -120,7 +170,7 @@ headers_order = ["x-session-id", "user-agent"]
 
 - `[uplink.response]` / `[downlink.response]` — заголовки успешных (200) ответов на соответствующий запрос. Формат тот же: `headers_order` + `http_headers`.
 - Если `response` у ноги не задан, используется верхнеуровневая таблица `[response]` (общий фолбэк); если нет и её, ответ содержит только `content-type: application/octet-stream`.
-- В заголовках ответа (как и в запросных) значение `"id"` подменяется на Session ID.
+- В заголовках ответа (как и в запросных) значение `"$id"` подменяется на Session ID.
 - Если в ответных заголовках не указан `content-type`, слой ставит `application/octet-stream`.
 
 ### Отказы
@@ -145,7 +195,7 @@ headers_order = ["content-type", "data"]
 
 [uplink.response.http_headers]
 content-type = "application/grpc"
-data = "id"               # подменяется на Session ID
+data = "$id"               # подменяется на Session ID
 
 [reject]
 headers_order = ["server", "content-type"]

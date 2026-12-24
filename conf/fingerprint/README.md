@@ -117,7 +117,7 @@ comments right in the files. There are few of them:
   note about it; nothing is written into the profile).
 - `random_aes_hw_override` (firefox) is a fork-btls API with no equivalent
   here. (`aes_hw_override` itself is parsed but a no-op: newer BoringSSL
-  removed `SSL_CTX_set_aes_hw_override`; see [tls.md](../../docs/eng/tls.md).)
+  removed `SSL_CTX_set_aes_hw_override`; see [tls.md](../../docs/eng/transport/tls.md).)
 - `connection_window_update` = `initial_connection_window_size - 65535`
   (the cray field is the WINDOW_UPDATE size, not the full window).
 - `enable_push` is optional in `[settings]`; when wreq does not set it

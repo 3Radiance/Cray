@@ -116,7 +116,7 @@ PRIORITY-фреймами (Firefox H2_2) всё равно проходят.
   консольную заметку; в профиль ничего не пишется).
 - `random_aes_hw_override` (firefox) — API форка btls без эквивалента здесь.
   (Сам `aes_hw_override` парсится, но ничего не делает: новый BoringSSL
-  удалил `SSL_CTX_set_aes_hw_override`; см. [tls.md](../../docs/ru/tls.md).)
+  удалил `SSL_CTX_set_aes_hw_override`; см. [tls.md](../../docs/ru/transport/tls.md).)
 - `connection_window_update` = `initial_connection_window_size - 65535`
   (поле у cray — размер WINDOW_UPDATE, а не полное окно).
 - `enable_push` в `[settings]` необязателен; если wreq его не задаёт

@@ -9,7 +9,12 @@
 таймауты, логирование и тестирование. Низкоуровневые детали обёрток на
 `AsyncRead`/`AsyncWrite` — в [stream-wrappers.md](stream-wrappers.md).
 
-[Read in English ->](../eng/writing-layers.md)
+[Read in English ->](../../eng/api/writing-layers.md)
+
+> **Стабильность:** API движка ещё не заморожен. Эта страница
+> описывает нынешний контракт — истина в коде и тестах, и они могут
+> уходить вперёд этой страницы; пока API устаканивается, ждите
+> изменений сигнатур и правил валидации.
 
 ## Контракт слоя
 
@@ -55,7 +60,7 @@
 ## Пошаговый разбор: слой `fragment`
 
 Разберём настоящий небольшой слой, `fragment` из
-[`layers/src/wrappers/fragment.rs`](../../layers/src/wrappers/fragment.rs).
+[`layers/src/wrappers/fragment.rs`](../../../layers/src/wrappers/fragment.rs).
 Он принимает поток и режет каждую запись на более мелкие части.
 
 ### 1. Определите структуру конфигурации
@@ -82,7 +87,10 @@ struct FragmentCfg {
 Структура конфигурации напрямую соответствует TOML-таблице слоя:
 
 ```toml
-[[outbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.outbound.layers]]
 type = "fragment"
 stages = [
     { bytes = 2000, size = "1-1" },
@@ -168,7 +176,7 @@ pub fn build(params: &toml::Table, _bcx: &BuildCx) -> Result<Box<dyn Layer>> {
 
 Имена слоёв — ключи в `Registry`. Каждый модуль слоя регистрирует себя сам
 через макрос `submit_layer!` (на базе `inventory`), а
-[`layers/src/lib.rs`](../../layers/src/lib.rs) их собирает:
+[`layers/src/lib.rs`](../../../layers/src/lib.rs) их собирает:
 
 ```rust
 use crate::submit_layer;
@@ -355,7 +363,7 @@ impl Layer for Crypto {
 ## DNS-слои: кто что делает
 
 У резолва имён ровно один владелец апстрима — полное описание в
-[docs/ru/dns.md](docs/ru/dns.md). Контракт для авторов слоёв:
+[dns.md](../dns.md). Контракт для авторов слоёв:
 
 - **Слой `resolver`** (INIT, только inbound) инициализирует глобальную карту и моды и спавнит цикл резолвера — единственного DoH-клиента. Он держит один outbound-бранч (`branch = "..."`, tcp → tls → http2 unary) и наполняет `DashMap<DNSReq, DNSRes>` в `layers/src/dns/maps.rs`.
 - **Слой `forwarder`** (терминальная датаграмма) только *отдаёт* из карты: парсит запрос клиента, отвечает из слота, если он есть, а на миссе регистрирует `NonResolved` и ждёт, пока резолвер заполнит и разбудит (NXDOMAIN по таймауту/`Incorrect`). Сам он никуда не дозванивается.
@@ -468,7 +476,7 @@ RUST_LOG=info,TLS=debug,FRAG=trace ./cray --config client.toml
 
 Интеграционные тесты живут в `layers/tests/` (`pad.rs`, `auth.rs`,
 `http2.rs`, `tls.rs`, `xhttp2.rs`, `reorder.rs`, `gc.rs`, `profiles.rs`).
-Канонический паттерн для обёрток — [`layers/tests/pad.rs`](../../layers/tests/pad.rs):
+Канонический паттерн для обёрток — [`layers/tests/pad.rs`](../../../layers/tests/pad.rs):
 
 1. **Соберите слой так же, как это делает движок** — через настоящий
    реестр, заодно проверяя регистрацию:
@@ -525,4 +533,4 @@ RUST_LOG=info,TLS=debug,FRAG=trace ./cray --config client.toml
   возможностей
 
 Процессные требования (ветки, формат коммитов) — в
-[CONTRIBUTING.md](../../CONTRIBUTING.md).
+[CONTRIBUTING.md](../../../CONTRIBUTING.md).

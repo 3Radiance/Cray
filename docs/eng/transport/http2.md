@@ -75,7 +75,10 @@ The outbound `mode` selects how the virtual stream maps onto HTTP/2:
 ## Layer parameters
 
 ```toml
-[[outbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.outbound.layers]]
 type = "http2"
 path = "/tun"
 host = "example.com"
@@ -120,7 +123,10 @@ and defaults in the "Timeouts" section of [tls.md](tls.md)):
 [timeouts]
 h2 = 4
 
-[[outbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.outbound.layers]]
 type = "http2"
 path = "/tun"
 host = "example.com"
@@ -325,7 +331,7 @@ Rules that follow from this:
   connection.
 - The layer adds no headers of its own, not even `content-type` or
   `content-length`. Add what you want to appear in `http_headers`.
-- The special values `"id"`/`"seq"` have **no** meaning for the flat `http2`
+- The special values `"$id"`/`"$seq"` have **no** meaning for the flat `http2`
   loader — they are plain literals there. They only act as markers in the
   `xhttp2` headers format (see [xhttp2.md](xhttp2.md)).
 

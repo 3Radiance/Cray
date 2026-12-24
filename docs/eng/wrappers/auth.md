@@ -40,8 +40,24 @@ mandatory wherever the padding reader trusts lengths.
 
 ## Config
 
+Client side (outbound; the same key as on the server):
+
 ```toml
-[[outbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.outbound.layers]]
+type = "auth"
+key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+```
+
+Server side (inbound, same placement mirrored — `tcp → tls → auth → pad → protocol`):
+
+```toml
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
 type = "auth"
 key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 ```
@@ -53,6 +69,10 @@ key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 - The key matches on both ends.
 - A non-hex string, a length other than 32 bytes, or unknown config fields is
   a load-time error; the proxy refuses to start.
+
+## Both ends (mandatory)
+
+`auth` must be present on **both** ends, like `pad` framing. Each side's instance signs the frames it writes and verifies the frames it reads, in both directions — requests and responses alike — with the one shared key; there are no per-side settings, the key is the whole config. Missing `auth` on one side means the other side's reader meets bare bytes where it expects `[tag | len | payload]` frames, the tag check fails, and the connection dies. Unlike the shapers (`jitter`, `fragment`), omitting it on one side is not a valid "no shaping this direction" mode: the framing itself is the protocol between the ends.
 
 ## Writing
 
@@ -86,7 +106,7 @@ key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
   `[nonce:16 | ts':8 | len:2 | AEAD(payload)]`, where the AEAD tag is not
   written out separately; AEAD itself punishes forgery. btls already ships
   XChaCha20-Poly1305 and the needed primitives.
-- **Logging.** The layer is silent for now.
+- **Logging.** Only problems are logged: `warn` on an oversized frame length and on a bad tag (which drops the connection), under the `AUTH` tag. There is no per-frame trace logging.
 
 ## Crypto engine
 

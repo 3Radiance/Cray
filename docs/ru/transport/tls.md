@@ -10,7 +10,10 @@ TLS-отпечаток хранится в **отдельном файле пр�
 
 ```toml
 # client.toml
-[[outbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.outbound.layers]]
 type = "tls"
 sni = "example.com"
 config = "./tls.toml"        # профиль, описанный в этом документе
@@ -25,7 +28,10 @@ cipher_suites = [ ... ]
 
 ```toml
 # server.toml
-[[inbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
 type = "tls"
 certs = [
     { sni = "up.example.com",   cert = "/path/to/up.pem",   key = "/path/to/up.key" },
@@ -76,7 +82,10 @@ tcp = 5
 tls = 10
 h2 = 4
 
-[[outbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.outbound.layers]]
 type = "tls"
 sni = "example.com"
 config = "./tls.toml"
@@ -91,7 +100,7 @@ timeout = "tls"
 
 ## Процесс установления соединения
 
-Outbound (`outbound.layers`):
+Outbound (`chains.outbound.layers`):
 
 ```text
 tcp socket ──▶ tls layer ──▶ next layer (http2, protocol, ...)
@@ -101,7 +110,7 @@ tcp socket ──▶ tls layer ──▶ next layer (http2, protocol, ...)
                  4. Проверка сертификата сервера и возврат зашифрованного потока
 ```
 
-Inbound (`inbound.layers`):
+Inbound (`chains.inbound.layers`):
 
 ```text
 tcp socket ──▶ tls layer ──▶ next layer (http2, protocol, ...)

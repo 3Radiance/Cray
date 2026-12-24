@@ -13,45 +13,45 @@ The layer has two modes, selected by the required `mode` parameter:
 
 ---
 
-## Custom Session ID Header (`id`)
+## Custom Session ID Header (`$id`)
 
-The `xhttp2` layer **does not hardcode the header name** used for the Session ID. The header name is determined entirely by the headers profile (`headers`) — the second config file that carries only HTTP headers and legs; the connection fingerprint (SETTINGS, priorities) lives separately in the `config` file (see [http2.md](http2.md)). In the headers profile, the special value `"id"` is assigned to the chosen header in `[http_headers]`:
+The `xhttp2` layer **does not hardcode the header name** used for the Session ID. The header name is determined entirely by the headers profile (`headers`) — the second config file that carries only HTTP headers and legs; the connection fingerprint (SETTINGS, priorities) lives separately in the `config` file (see [http2.md](http2.md)). In the headers profile, the special value `"$id"` is assigned to the chosen header in `[http_headers]`:
 
 ```toml
 # conf/xhttp2-headers.toml
 [http_headers]
-"x-session-id" = "id"          # Cray substitutes the generated Session ID here
+"x-session-id" = "$id"          # Cray substitutes the generated Session ID here
 "user-agent"   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 "accept"       = "*/*"
 ```
 
 ### How it works:
-- **The value `"id"`** acts as a placeholder for Cray.
+- **The value `"$id"`** acts as a placeholder for Cray.
 - **On client (`outbound`):** Before dispatching the `POST` and `GET` requests, the layer generates a random 32-hex character ID (`sid`) and replaces the value of this header with it.
-- **On server (`inbound`):** The server inspects the headers profile for the header mapped to `"id"` and retrieves the Session ID from incoming client requests to pair the `POST` and `GET` streams.
+- **On server (`inbound`):** The server inspects the headers profile for the header mapped to `"$id"` and retrieves the Session ID from incoming client requests to pair the `POST` and `GET` streams.
 - **Header name can be arbitrary**, for example:
-  - `"x-session-id" = "id"`
-  - `"x-correlation-id" = "id"`
-  - `"sec-ch-ua-session" = "id"`
-- **⚠️ Requirement:** Both client and server **must** specify a header with value `"id"` for the uplink leg (the layer's method) and for the downlink leg (`GET`). The header is looked up in the corresponding headers-profile
+  - `"x-session-id" = "$id"`
+  - `"x-correlation-id" = "$id"`
+  - `"sec-ch-ua-session" = "$id"`
+- **⚠️ Requirement:** Both client and server **must** specify a header with value `"$id"` for the uplink leg (the layer's method) and for the downlink leg (`GET`). The header is looked up in the corresponding headers-profile
   section (`[uplink]`/`[downlink]`) and falls back to the common top-level
-  `headers_order`/`[http_headers]` set in the same headers file. If a leg has no header mapped to `"id"`, layer configuration fails with: `XHTTP2 needs a header with the value id (.../uplink|downlink)`.
+  `headers_order`/`[http_headers]` set in the same headers file. If a leg has no header mapped to `"$id"`, layer configuration fails with: `XHTTP2 needs a header with the value $id (.../uplink|downlink)`.
 
 ---
 
-## Sequence Number Header (`seq`, PacketUp only)
+## Sequence Number Header (`$seq`, PacketUp only)
 
-In `PacketUp` mode the headers profile must also map a header to the special value `"seq"` in the uplink leg. The client replaces it with the packet's sequence number (a decimal `u64`, starting at `0` and growing by one per `POST`); the server uses it to restore the order:
+In `PacketUp` mode the headers profile must also map a header to the special value `"$seq"` in the uplink leg. The client replaces it with the packet's sequence number (a decimal `u64`, starting at `0` and growing by one per `POST`); the server uses it to restore the order:
 
 ```toml
 [uplink.http_headers]
-"x-session-id" = "id"
-"x-seq"        = "seq"
+"x-session-id" = "$id"
+"x-seq"        = "$seq"
 ```
 
-- The header name is arbitrary, just like for `id`.
+- The header name is arbitrary, just like for `$id`.
 - Only the uplink leg carries it; the `GET` has no sequence number.
-- Server: if the uplink leg has no `"seq"` header, the connection fails with `XH2 requires an seq header` (checked when a connection is accepted, not at startup). Client: nothing is checked, but without the header the server rejects every `POST`, so keep both headers profiles in sync.
+- **Build check (PacketUp):** both sides require **both** `$id` and `$seq` headers on the uplink leg (plus `$id` on the downlink); a profile missing either fails the layer build (`XHTTP2 needs a header with the value $seq (POST / uplink)`). Keep both sides' headers profiles in sync.
 - A request with a missing or non-numeric `seq` is rejected like any other malformed request (see [Rejections](#rejections)).
 
 ---
@@ -60,26 +60,76 @@ In `PacketUp` mode the headers profile must also map a header to the special val
 
 The `xhttp2` layer is configured symmetrically for client and server:
 
-```toml
-# Client (outbound)
-[[outbound.layers]]
-type = "xhttp2"
-host = "example.com"
-path = "/split-tun"
-method = "POST"
-config = "conf/http2.toml"             # fingerprint: SETTINGS, priorities
-headers = "conf/xhttp2-headers.toml"   # headers + uplink/downlink legs
-mode = "StreamUp"   # or "PacketUp"
+Client (full chain; profile paths are relative to the repo root):
 
-# Server (inbound)
-[[inbound.layers]]
+```toml
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10810"
+
+[[chains.inbound.layers]]
+type = "http-proxy"
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "domain.com:443"
+
+[[chains.outbound.layers]]
+type = "tls"
+sni = "domain.com"
+config = "conf/fingerprint/chrome/v153/tls.toml"
+http2 = "conf/fingerprint/chrome/v153/http2.toml"
+
+[[chains.outbound.layers]]
 type = "xhttp2"
-host = "example.com"
-path = "/split-tun"
+host = "domain.com"
+path = "/tun"
 method = "POST"
-config = "conf/http2.toml"
+config = "conf/fingerprint/chrome/v153/http2.toml"   # fingerprint: SETTINGS, priorities
+headers = "conf/xhttp2-headers.toml"                  # headers + uplink/downlink legs
+mode = "PacketUp"   # or "StreamUp"
+
+[[chains.outbound.layers]]
+type = "uuid"
+uuid = "11111111-1111-4111-8111-111111111111"   # placeholder — generate your own
+```
+
+Server (the matching inbound side; replace the certificate paths with real ones):
+
+```toml
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
+type = "tcp"
+addr = "0.0.0.0:443"
+
+[[chains.inbound.layers]]
+type = "tls"
+certs = [
+    { sni = "domain.com", cert = "/path/to/fullchain.pem", key = "/path/to/privkey.pem" },
+]
+default = "domain.com"
+alpn = ["h2"]
+
+[[chains.inbound.layers]]
+type = "xhttp2"
+host = "domain.com"
+path = "/tun"
+method = "POST"
+config = "conf/fingerprint/chrome/v153/http2.toml"
 headers = "conf/xhttp2-headers.toml"
-mode = "StreamUp"   # or "PacketUp"
+mode = "PacketUp"
+
+[[chains.inbound.layers]]
+type = "uuid"
+uuid = "11111111-1111-4111-8111-111111111111"
+
+[[chains.outbound.layers]]
+type = "tcp"          # no addr: dials the target parsed by uuid
 ```
 
 ### Parameters
@@ -114,7 +164,7 @@ aliases, `[downlink]` — `[get]`):
 headers_order = ["x-session-id", "user-agent", "content-type"]
 
 [uplink.http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 "user-agent" = "Mozilla/5.0"
 "content-type" = "application/grpc"
 
@@ -122,7 +172,7 @@ headers_order = ["x-session-id", "user-agent", "content-type"]
 headers_order = ["x-session-id", "user-agent"]
 
 [downlink.http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 "user-agent" = "Mozilla/5.0"
 ```
 
@@ -134,7 +184,7 @@ headers_order = ["x-session-id", "user-agent"]
 - If a leg has no `response`, the top-level `[response]` table is used as the
   common fallback; if that is absent too, the response contains only
   `content-type: application/octet-stream`.
-- In response headers (like in request headers) a value of `"id"` is replaced
+- In response headers (like in request headers) a value of `"$id"` is replaced
   with the Session ID.
 - If `content-type` is not set in the response headers, the layer adds
   `application/octet-stream`.
@@ -167,7 +217,7 @@ headers_order = ["content-type", "data"]
 
 [uplink.response.http_headers]
 content-type = "application/grpc"
-data = "id"               # replaced with the Session ID
+data = "$id"               # replaced with the Session ID
 
 [reject]
 headers_order = ["server", "content-type"]

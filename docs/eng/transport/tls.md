@@ -18,7 +18,10 @@ to with `config`. The profile contains only top-level keys (there is no
 
 ```toml
 # client.toml
-[[outbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.outbound.layers]]
 type = "tls"
 sni = "example.com"
 config = "./tls.toml"        # the profile described in this document
@@ -33,7 +36,10 @@ cipher_suites = [ ... ]
 
 ```toml
 # server.toml
-[[inbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.inbound.layers]]
 type = "tls"
 certs = [
     { sni = "up.example.com",   cert = "/path/to/up.pem",   key = "/path/to/up.key" },
@@ -96,7 +102,10 @@ tcp = 5
 tls = 10
 h2 = 4
 
-[[outbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.outbound.layers]]
 type = "tls"
 sni = "example.com"
 config = "./tls.toml"
@@ -112,7 +121,7 @@ loading, so the proxy refuses to start.
 
 ## Connection flow
 
-Outbound (`outbound.layers`):
+Outbound (`chains.outbound.layers`):
 
 ```
 tcp socket ──▶ tls layer ──▶ next layer (http2, protocol, ...)
@@ -122,7 +131,7 @@ tcp socket ──▶ tls layer ──▶ next layer (http2, protocol, ...)
                  4. verify the server certificate, return the encrypted stream
 ```
 
-Inbound (`inbound.layers`):
+Inbound (`chains.inbound.layers`):
 
 ```
 tcp socket ──▶ tls layer ──▶ next layer (http2, protocol, ...)

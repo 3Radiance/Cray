@@ -37,8 +37,8 @@ CI runs exactly these three on every push.
 ## Adding a Layer
 
 Want to add a layer? Go straight to
-[docs/eng/writing-layers.md](docs/eng/writing-layers.md) (Russian:
-[docs/ru/writing-layers.md](docs/ru/writing-layers.md)). It covers the layer
+[docs/eng/api/writing-layers.md](docs/eng/api/writing-layers.md) (Russian:
+[docs/ru/api/writing-layers.md](docs/ru/api/writing-layers.md)). It covers the layer
 contract, a full walkthrough of a real layer, `Ports`, `Cx`, timeouts,
 logging and testing.
 

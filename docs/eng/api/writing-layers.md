@@ -9,7 +9,12 @@ This page walks through the layer contract, a complete small layer, Ports,
 `Cx`, timeouts, logging and testing. For the poll-level details of
 `AsyncRead`/`AsyncWrite` wrappers, see [stream-wrappers.md](stream-wrappers.md).
 
-[Читать на русском ->](../ru/writing-layers.md)
+[Читать на русском ->](../../ru/api/writing-layers.md)
+
+> **Stability:** the engine API is not frozen yet. This guide documents
+> the current contract — code and tests are the source of truth and may
+> move ahead of this page; expect signatures and validation rules to
+> change while the API settles.
 
 ## The layer contract
 
@@ -54,7 +59,7 @@ All real layers live in `layers/src`, grouped by kind:
 ## Step-by-step: the `fragment` layer
 
 Let's walk through a real small layer, `fragment` from
-[`layers/src/wrappers/fragment.rs`](../../layers/src/wrappers/fragment.rs).
+[`layers/src/wrappers/fragment.rs`](../../../layers/src/wrappers/fragment.rs).
 It takes a stream and cuts every write into smaller pieces.
 
 ### 1. Define the config struct
@@ -81,7 +86,10 @@ struct FragmentCfg {
 The config struct maps directly to the TOML table of the layer:
 
 ```toml
-[[outbound.layers]]
+[[chains]]
+name = "main"
+
+[[chains.outbound.layers]]
 type = "fragment"
 stages = [
     { bytes = 2000, size = "1-1" },
@@ -167,7 +175,7 @@ reaches `call()`.
 
 Layer names are keys in a `Registry`. Each layer module self-registers with
 the `submit_layer!` macro (backed by `inventory`), and
-[`layers/src/lib.rs`](../../layers/src/lib.rs) collects them:
+[`layers/src/lib.rs`](../../../layers/src/lib.rs) collects them:
 
 ```rust
 use crate::submit_layer;
@@ -353,7 +361,7 @@ Two types live in the context out of the box, both defined in
 ## DNS layers: who owns what
 
 Name resolution has exactly one upstream owner — see
-[docs/eng/dns.md](docs/eng/dns.md) for the full reference. The contract
+[dns.md](../dns.md) for the full reference. The contract
 for layer authors:
 
 - **The `resolver` layer** (INIT, inbound only) initializes the global
@@ -493,7 +501,7 @@ Tags in use across the codebase:
 
 Integration tests live in `layers/tests/` (`pad.rs`, `auth.rs`, `http2.rs`,
 `tls.rs`, `xhttp2.rs`, `reorder.rs`, `gc.rs`, `profiles.rs`). The canonical
-pattern for wrapper layers is [`layers/tests/pad.rs`](../../layers/tests/pad.rs):
+pattern for wrapper layers is [`layers/tests/pad.rs`](../../../layers/tests/pad.rs):
 
 1. **Build the layer the way the engine does** — via the real registry, so
    the test also verifies registration:
@@ -550,4 +558,4 @@ Run the suite with `cargo test --workspace`, or one crate with
   capabilities
 
 The process-level requirements (branches, commit format) are in
-[CONTRIBUTING.md](../../CONTRIBUTING.md).
+[CONTRIBUTING.md](../../../CONTRIBUTING.md).

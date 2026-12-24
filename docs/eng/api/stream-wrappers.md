@@ -4,13 +4,18 @@ Wrappers transform streams by implementing `AsyncRead` and/or `AsyncWrite` on
 a struct that holds the inner stream. This page covers the **stream** world
 only; the datagram analogue (`AsyncDatagramRead` / write traits,
 `BoxedDatagram`, `DatagramDuplex`) lives in `core/src/api.rs` /
-`core/src/dgram.rs`, and no built-in layer uses `WRAP_DGRAM` yet — `udp` is
+`core/src/dgram.rs` (see [async-datagram.md](async-datagram.md)), and no built-in layer uses `WRAP_DGRAM` yet — `udp` is
 just a source/listener. All stream wrappers live in
-[`layers/src/wrappers/`](../../layers/src/wrappers/): `jitter`, `fragment`,
+[`layers/src/wrappers/`](../../../layers/src/wrappers/): `jitter`, `fragment`,
 `pad` (write shaping), `auth` (framed verification). The pattern is
 consistent across all wrappers, so this page walks through it with real code.
 
-[Читать на русском ->](../ru/stream-wrappers.md)
+[Читать на русском ->](../../ru/api/stream-wrappers.md)
+
+> **Stability:** the engine API is not frozen yet. This page documents
+> the current wrapper pattern — code and tests are the source of truth
+> and may move ahead of it; expect signatures to change while the API
+> settles.
 
 The layer body itself stays small — it takes a stream, wraps it and hands the
 wrapped stream onward:

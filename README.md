@@ -118,10 +118,10 @@ Layers declare `requires()`/`provides()` over the context `Cx`. Keys are either 
 | `tls` | Outbound handshake: `sni` and a configurable fingerprint (`config` = TLS profile, `http2` = HTTP/2 fingerprint for ALPS). | Terminates TLS: picks the certificate by SNI (`certs`/`default`) and performs the handshake. |
 | `http2` | `mode = "tunnel"`: opens one streamed request and exposes a **virtual stream**. `mode = "unary"`: one request per write, responses read back in order (request/response protocols like DoH). Configured by two files: fingerprint (`config`) and headers (`headers`, optional). | Accepts HTTP/2 requests and passes each matching one onward as a separate virtual stream; everything else gets a configurable rejection (status, headers, HTML page) from the headers file. |
 | `xhttp2` | Splits a tunnel across upload (`POST`/`PUT`) and download (`GET`) requests and exposes one **virtual stream**. `mode`: `StreamUp` (one streamed `POST`) or `PacketUp` (one `POST` per chunk, ordered by a sequence number). Two files, both required: fingerprint (`config`) and headers/legs (`headers`). | Pairs the requests of a session by the configured session-ID header regardless of arrival order; in `PacketUp` also restores the packet order. |
-| `jitter` | Adds a random delay before every write; see [docs/eng/shaping.md](docs/eng/shaping.md). | Same, on writes of this side. |
-| `fragment` | Cuts every write into smaller pieces; see [docs/eng/shaping.md](docs/eng/shaping.md). | Same, on writes of this side. |
-| `pad` | Size equalization, a pure shaper (`stages`, no keys; see [docs/eng/shaping.md](docs/eng/shaping.md)). | Same. |
-| `auth` | Frame authentication: an HMAC-SHA256 tag over every record, one shared key, no handshake; see [docs/eng/auth.md](docs/eng/auth.md). | Same (identical key on both ends). |
+| `jitter` | Adds a random delay before every write; see [docs/eng/wrappers/jitter.md](docs/eng/wrappers/jitter.md). | Same, on writes of this side. |
+| `fragment` | Cuts every write into smaller pieces; see [docs/eng/wrappers/fragment.md](docs/eng/wrappers/fragment.md). | Same, on writes of this side. |
+| `pad` | Size equalization, a pure shaper (`stages`, no keys; see [docs/eng/wrappers/pad.md](docs/eng/wrappers/pad.md)). | Same. |
+| `auth` | Frame authentication: an HMAC-SHA256 tag over every record, one shared key, no handshake; see [docs/eng/wrappers/auth.md](docs/eng/wrappers/auth.md). | Same (identical key on both ends). |
 | `uuid` | Protocol: wraps the stream in its own framing — a header authenticated by UUID (TCP command), the target address, then the payload. | Protocol: unwraps the framing, verifies the UUID, dials the target and pipes the two ends together. |
 | `pipe` | Terminal protocol (no config): dials through the outbound `Dialer` from `Cx`, spawns a bidirectional copy between the client stream and the dialed stream, and returns `Done` immediately (the relay keeps running in the spawned task). It never reads `ConnectRequest` itself — the target is whatever the outbound chain below it dials, so if those layers need one, someone upstream must put it in `Cx`. Always requires `Dialer`. | Same |
 | `dispatch` | Inbound only (`Ports::INIT`, building it outbound fails): starts the chains with `tags = [...]` in the background via `eng.run(Input::None, ...)` and passes the input through untouched (`Output::Skip`). Targets are built on demand by tag via `BuildCx::built()` (unknown tag = startup error). Note `run()` does not support branch engines yet, so dispatched targets must be full chains or legs. | — |
@@ -133,7 +133,7 @@ Layers declare `requires()`/`provides()` over the context `Cx`. Keys are either 
 
 > ⚠️ **Where to put `INIT` layers (`dispatch` included).** An `INIT` layer placed at the very top of inbound — before the listener (`tcp`/`unix`/`udp`/`tun`) — runs once at startup. The same layer placed after the source runs once per accepted connection. So if it must fire once (start a tagged chain a single time), put `dispatch` first; in the middle of the chain it would spawn a new copy of the target chain per connection.
 
-Placement matters for `pad`: `tcp → tls → pad` hides padding inside the encryption (recommended). `tcp → pad → tls` also works, but exposes the framing to DPI. `pad` does not authenticate; put the `auth` layer under it (`tcp → tls → auth → pad → protocol`; see [docs/eng/auth.md](docs/eng/auth.md)).
+Placement matters for `pad`: `tcp → tls → pad` hides padding inside the encryption (recommended). `tcp → pad → tls` also works, but exposes the framing to DPI. `pad` does not authenticate; put the `auth` layer under it (`tcp → tls → auth → pad → protocol`; see [docs/eng/wrappers/auth.md](docs/eng/wrappers/auth.md)).
 
 `http2`, `xhttp2` and any other multiplexing transport take a socket and expose a virtual stream, so the protocol on top reads and writes a plain byte stream.
 
@@ -284,7 +284,7 @@ uuid = "11111111-1111-4111-8111-111111111111"
 type = "tcp"
 ```
 
-The modes, the `id` and `seq` header markers and the notes on running behind a CDN are in [docs/eng/xhttp2.md](docs/eng/xhttp2.md). Sample files: headers profile in [`conf/xhttp2-headers.toml`](conf/xhttp2-headers.toml), fingerprint in [`conf/http2.toml`](conf/http2.toml).
+The modes, the `$id` and `$seq` header markers and the notes on running behind a CDN are in [docs/eng/transport/xhttp2.md](docs/eng/transport/xhttp2.md). Sample files: headers profile in [`conf/xhttp2-headers.toml`](conf/xhttp2-headers.toml), fingerprint in [`conf/fingerprint/chrome/v153/http2.toml`](conf/fingerprint/chrome/v153/http2.toml).
 
 ### Multiple chains with `dispatch`
 
@@ -377,7 +377,7 @@ Fingerprints and headers live in separate files that the layers point to:
 
 Layers load and validate their profiles when the chain is built (outbound always; inbound for the headers file when given), so a broken profile stops the program at startup.
 
-Field-by-field references: [docs/eng/tls.md](docs/eng/tls.md), [docs/eng/http2.md](docs/eng/http2.md) and [docs/eng/xhttp2.md](docs/eng/xhttp2.md).
+Field-by-field references: [docs/eng/transport/tls.md](docs/eng/transport/tls.md), [docs/eng/transport/http2.md](docs/eng/transport/http2.md) and [docs/eng/transport/xhttp2.md](docs/eng/transport/xhttp2.md).
 
 On the server the `tls` layer takes `alpn` directly; its `config` is ignored inbound (a warning is logged).
 
@@ -431,9 +431,9 @@ Tags (one per layer, plus core tags): `MAIN`, `CHAIN`, `BRANCH`, `DIALER`, `TCP`
 - Layers `tcp`, `unix`, `udp`, `tun`, `http-proxy`, `tls`, `http2`, `xhttp2`, `pipe` and `uuid`, the `jitter`, `fragment`, `pad` and `auth` wrappers, plus `dispatch` and `router` by tag, and the internal DNS (`resolver`/`forwarder`, see [docs/eng/dns.md](docs/eng/dns.md)).
 - Multiple `[[chains]]` with `dispatch`: `main` starts tagged chains by name. Tagged chains are classified automatically: full chain, leg (`InLeg`/`OutLeg`) when one-sided with protocols, branch when one-sided without protocols.
 - Building inbound and outbound chains from the config and validating ports/links and `Cx` requirements — stream and datagram worlds, cross-world single-stream/datagram links, and bounded session maps (`BoundedMap`/`BoundedDashMap`, e.g. the UDP listener's 1000-session cap with drop-newcomer).
-- `http2`: a profiled HTTP/2 client with `tunnel` (one streamed request) and `unary` (one request per write, e.g. DoH) modes, and a server with configurable responses and rejections; fingerprint and headers are separate files; see [docs/eng/http2.md](docs/eng/http2.md).
-- `xhttp2`: upload and download split across separate HTTP/2 requests, correlated by a session-ID header of your choice. `StreamUp` streams the upload in one `POST`; `PacketUp` sends it as ordered `POST` packets restored by a per-session reorder buffer, and has been run through Cloudflare and nginx. Idle and never-paired sessions are expired by a background GC. See [docs/eng/xhttp2.md](docs/eng/xhttp2.md).
-- `auth`: per-frame HMAC-SHA256 authentication; see [docs/eng/auth.md](docs/eng/auth.md).
+- `http2`: a profiled HTTP/2 client with `tunnel` (one streamed request) and `unary` (one request per write, e.g. DoH) modes, and a server with configurable responses and rejections; fingerprint and headers are separate files; see [docs/eng/transport/http2.md](docs/eng/transport/http2.md).
+- `xhttp2`: upload and download split across separate HTTP/2 requests, correlated by a session-ID header of your choice. `StreamUp` streams the upload in one `POST`; `PacketUp` sends it as ordered `POST` packets restored by a per-session reorder buffer, and has been run through Cloudflare and nginx. Idle and never-paired sessions are expired by a background GC. See [docs/eng/transport/xhttp2.md](docs/eng/transport/xhttp2.md).
+- `auth`: per-frame HMAC-SHA256 authentication; see [docs/eng/wrappers/auth.md](docs/eng/wrappers/auth.md).
 - `uuid`: TCP command with UUID authentication.
 
 ### Known limitations

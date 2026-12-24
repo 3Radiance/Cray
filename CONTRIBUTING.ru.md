@@ -37,8 +37,8 @@ CI прогоняет ровно эти три проверки при кажд�
 ## Как добавить слой
 
 Хотите добавить слой — вам сразу в
-[docs/ru/writing-layers.md](docs/ru/writing-layers.md) (английская версия:
-[docs/eng/writing-layers.md](docs/eng/writing-layers.md)). Там разобраны
+[docs/ru/api/writing-layers.md](docs/ru/api/writing-layers.md) (английская версия:
+[docs/eng/api/writing-layers.md](docs/eng/api/writing-layers.md)). Там разобраны
 контракт слоя, полный разбор настоящего слоя на реальном коде, `Ports`,
 `Cx`, таймауты, логирование и тестирование.
 
