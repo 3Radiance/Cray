@@ -258,6 +258,99 @@ async fn unknown_sni_falls_back_to_default() {
 }
 
 #[tokio::test]
+async fn client_session_resumes_via_profile_cache() {
+    use cray_layers::profiles::{cached_client_session, get_or_build_tls_connector};
+
+    let dir = tmpdir("resume");
+    let params = sni_params(&dir);
+    let server_layer = try_build(&params, Side::Inbound).expect("server tls builds");
+
+    // Real client profile (an empty one fails the builder: no curves);
+    // its unique string key scopes the cached connector + session cache.
+    let profile = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../conf/fingerprint/chrome/v153/tls.toml")
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let connector = get_or_build_tls_connector(&profile).expect("client connector builds");
+
+    async fn connect(
+        connector: std::sync::Arc<btls::ssl::SslConnector>,
+        profile: String,
+        wire: tokio::io::DuplexStream,
+    ) -> SslStream<tokio::io::DuplexStream> {
+        let mut cfg = connector.configure().expect("configure");
+        // Self-signed local certs: verification off on the configuration
+        // itself (before into_ssl), so the recorded session verify mode
+        // matches what resumption checks on the second connection.
+        cfg.set_verify(SslVerifyMode::NONE);
+        if let Some(session) = cached_client_session(&profile, "up.test") {
+            cfg.set_client_session(session);
+        }
+        let ssl = cfg.into_ssl("up.test").expect("into ssl");
+        let mut stream = SslStream::new(ssl, wire).expect("ssl stream");
+        Pin::new(&mut stream)
+            .connect()
+            .await
+            .expect("client handshake");
+        stream
+    }
+
+    // First connection: full handshake, ticket arrives in the callback.
+    let (a, b) = duplex(64 * 1024);
+    let client = tokio::spawn(connect(connector.clone(), profile.clone(), b));
+    let mut server = match server_layer
+        .call(Input::Stream(Box::pin(a)), &mut Cx::default())
+        .await
+        .expect("server handshake")
+    {
+        Output::Stream(s) => s,
+        _ => panic!("tls must give Stream"),
+    };
+    let mut client = client.await.expect("client task joined");
+    assert!(!client.ssl().session_reused(), "first handshake is full");
+    client.write_all(b"ping").await.expect("client write");
+    let mut buf = [0u8; 4];
+    server.read_exact(&mut buf).await.expect("server read");
+    assert_eq!(&buf, b"ping");
+    drop(server);
+    drop(client);
+
+    // The issued ticket must have landed in our cache.
+    let mut cached = None;
+    for _ in 0..50 {
+        cached = cached_client_session(&profile, "up.test");
+        if cached.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(cached.is_some(), "session ticket was not cached");
+
+    // Second connection offers the cached session and resumes.
+    let (a, b) = duplex(64 * 1024);
+    let client = tokio::spawn(connect(connector, profile, b));
+    let mut server = match server_layer
+        .call(Input::Stream(Box::pin(a)), &mut Cx::default())
+        .await
+        .expect("server handshake")
+    {
+        Output::Stream(s) => s,
+        _ => panic!("tls must give Stream"),
+    };
+    let mut client = client.await.expect("client task joined");
+    assert!(
+        client.ssl().session_reused(),
+        "second handshake must resume the cached session"
+    );
+    client.write_all(b"ping").await.expect("client write");
+    let mut buf = [0u8; 4];
+    server.read_exact(&mut buf).await.expect("server read");
+    assert_eq!(&buf, b"ping");
+}
+
+#[tokio::test]
 async fn missing_sni_falls_back_to_default() {
     let dir = tmpdir("no-sni");
     let params = sni_params(&dir);
