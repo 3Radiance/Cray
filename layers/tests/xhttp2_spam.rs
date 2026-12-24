@@ -44,14 +44,14 @@ gc_timeout_secs = 1
 headers_order = ["x-session-id", "x-packet-seq"]
 
 [uplink.http_headers]
-"x-session-id" = "id"
-"x-packet-seq" = "seq"
+"x-session-id" = "$id"
+"x-packet-seq" = "$seq"
 
 [downlink]
 headers_order = ["x-session-id"]
 
 [downlink.http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 "#,
     )
     .unwrap();

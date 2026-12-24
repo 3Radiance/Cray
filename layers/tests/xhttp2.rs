@@ -25,14 +25,14 @@ const HDR_BASIC_TOML: &str = r#"
 headers_order = ["x-session-id", "user-agent"]
 
 [uplink.http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 "user-agent" = "cray-test"
 
 [downlink]
 headers_order = ["x-session-id", "user-agent"]
 
 [downlink.http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 "user-agent" = "cray-test"
 "#;
 
@@ -411,14 +411,14 @@ fn make_direction_profile(tag: &str) -> (PathBuf, PathBuf) {
 headers_order = ["x-up-id", "user-agent"]
 
 [uplink.http_headers]
-"x-up-id" = "id"
+"x-up-id" = "$id"
 "user-agent" = "cray-up"
 
 [downlink]
 headers_order = ["x-down-id", "user-agent"]
 
 [downlink.http_headers]
-"x-down-id" = "id"
+"x-down-id" = "$id"
 "user-agent" = "cray-down"
 
 [uplink.response]
@@ -426,14 +426,14 @@ headers_order = ["server", "data"]
 
 [uplink.response.http_headers]
 server = "nginx-up"
-data = "id"
+data = "$id"
 
 [downlink.response]
 headers_order = ["server", "data"]
 
 [downlink.response.http_headers]
 server = "nginx-down"
-data = "id"
+data = "$id"
 "#,
     )
 }
@@ -446,7 +446,7 @@ fn make_reject_profile(tag: &str, body_path: &str) -> (PathBuf, PathBuf) {
 reject_status = 418
 
 [http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 "user-agent" = "cray-test"
 
 [reject]
@@ -528,7 +528,7 @@ async fn test_xhttp2_legacy_flat_profile_still_works() {
         "legacy-flat",
         r#"
 [http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 "user-agent" = "cray-test"
 "#,
     );
@@ -670,15 +670,15 @@ fn make_packet_profile(tag: &str) -> (PathBuf, PathBuf) {
 headers_order = ["x-session-id", "x-packet-seq", "user-agent"]
 
 [uplink.http_headers]
-"x-session-id" = "id"
-"x-packet-seq" = "seq"
+"x-session-id" = "$id"
+"x-packet-seq" = "$seq"
 "user-agent" = "cray-test"
 
 [downlink]
 headers_order = ["x-session-id", "user-agent"]
 
 [downlink.http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 "user-agent" = "cray-test"
 "#,
     )
@@ -1056,6 +1056,51 @@ async fn test_xhttp2_mode_validation() {
         build_xhttp2_mode("example.com", "/test", "POST", p, h, Side::Inbound, "nope").is_err()
     );
 
+    // PacketUp requires both $id and $seq on the uplink at build time.
+    for (tag, uplink_headers) in [
+        (
+            "mode-validation-no-seq",
+            "\"x-session-id\" = \"$id\"\n\"user-agent\" = \"cray-test\"",
+        ),
+        (
+            "mode-validation-no-id",
+            "\"x-packet-seq\" = \"$seq\"\n\"user-agent\" = \"cray-test\"",
+        ),
+    ] {
+        let (fp2, hdr2) = write_profile(
+            tag,
+            &format!(
+                r#"
+[uplink]
+headers_order = ["x-session-id", "x-packet-seq", "user-agent"]
+
+[uplink.http_headers]
+{uplink_headers}
+
+[downlink]
+headers_order = ["x-session-id", "user-agent"]
+
+[downlink.http_headers]
+"x-session-id" = "$id"
+"user-agent" = "cray-test"
+"#
+            ),
+        );
+        assert!(
+            build_xhttp2_mode(
+                "example.com",
+                "/test",
+                "POST",
+                fp2.to_str().unwrap(),
+                hdr2.to_str().unwrap(),
+                Side::Inbound,
+                "PacketUp"
+            )
+            .is_err(),
+            "{tag}: PacketUp without both $id and $seq must fail the build"
+        );
+    }
+
     let mut reg = Registry::new();
     cray_layers::register(&mut reg);
     let factory = reg.get("xhttp2").unwrap();
@@ -1085,15 +1130,15 @@ retries = {retries}
 headers_order = ["x-session-id", "x-packet-seq", "user-agent"]
 
 [uplink.http_headers]
-"x-session-id" = "id"
-"x-packet-seq" = "seq"
+"x-session-id" = "$id"
+"x-packet-seq" = "$seq"
 "user-agent" = "cray-test"
 
 [downlink]
 headers_order = ["x-session-id", "user-agent"]
 
 [downlink.http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 "user-agent" = "cray-test"
 "#
         ),
@@ -1274,15 +1319,15 @@ retry_timeout_ms = 300
 headers_order = ["x-session-id", "x-packet-seq", "user-agent"]
 
 [uplink.http_headers]
-"x-session-id" = "id"
-"x-packet-seq" = "seq"
+"x-session-id" = "$id"
+"x-packet-seq" = "$seq"
 "user-agent" = "cray-test"
 
 [downlink]
 headers_order = ["x-session-id", "user-agent"]
 
 [downlink.http_headers]
-"x-session-id" = "id"
+"x-session-id" = "$id"
 "user-agent" = "cray-test"
 "#,
     );
