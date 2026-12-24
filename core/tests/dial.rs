@@ -78,16 +78,12 @@ impl Layer for Term {
             let mut buf = Vec::new();
             s.read_to_end(&mut buf).await?;
 
-            let dialer = cx.get::<Dialer>().expect("dialer in cx").clone();
-            let mut out = dialer
-                .dial_to(
-                    cx,
-                    Some(ConnectRequest {
-                        addr: "example.com".into(),
-                        port: 443,
-                    }),
-                )
-                .await?;
+            let dialer = cx.get::<Dialer>().cloned().expect("dialer in cx");
+            cx.put(ConnectRequest {
+                addr: "example.com".into(),
+                port: 443,
+            });
+            let mut out = dialer.dial_to_stream(cx).await?;
             out.write_all(b"ping").await?;
             out.shutdown().await?;
             let mut resp = Vec::new();
@@ -116,16 +112,12 @@ impl Layer for Prox {
             let mut req = Vec::new();
             up.read_to_end(&mut req).await?;
 
-            let dialer = cx.get::<Dialer>().expect("dialer in cx").clone();
-            let mut down = dialer
-                .dial_to(
-                    cx,
-                    Some(ConnectRequest {
-                        addr: "example.com".into(),
-                        port: 443,
-                    }),
-                )
-                .await?;
+            let dialer = cx.get::<Dialer>().cloned().expect("dialer in cx");
+            cx.put(ConnectRequest {
+                addr: "example.com".into(),
+                port: 443,
+            });
+            let mut down = dialer.dial_to_stream(cx).await?;
             down.write_all(&req).await?;
             down.shutdown().await?;
             let mut resp = Vec::new();
@@ -151,16 +143,12 @@ impl Layer for Relay {
             let mut buf = Vec::new();
             up.read_to_end(&mut buf).await?;
 
-            let dialer = cx.get::<Dialer>().expect("dialer in cx").clone();
-            let mut d = dialer
-                .dial_to(
-                    cx,
-                    Some(ConnectRequest {
-                        addr: "stage-pipe".into(),
-                        port: 0,
-                    }),
-                )
-                .await?;
+            let dialer = cx.get::<Dialer>().cloned().expect("dialer in cx");
+            cx.put(ConnectRequest {
+                addr: "stage-pipe".into(),
+                port: 0,
+            });
+            let mut d = dialer.dial_to_stream(cx).await?;
             let msg = format!("{}{}", self.0, String::from_utf8_lossy(&buf)).into_bytes();
             d.write_all(&msg).await?;
             Ok(Output::Done)
@@ -201,7 +189,7 @@ fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
 }
 
 /// WRAP layer that puts a fake `ConnectRequest` into Cx and declares it in
-/// `provides()` — stands in for a real inbound protocol (vless/http-proxy)
+/// `provides()` — stands in for a real inbound protocol (uuid/http-proxy)
 /// that parses the target out of the client stream.
 struct FakeCrProvider;
 impl Layer for FakeCrProvider {
@@ -421,7 +409,7 @@ type = "dst"
 "#;
     let e = build_err(toml);
     assert!(
-        e.contains("inbound: protocol layers must be contiguous at the end of the list"),
+        e.contains("inbound: layer 'src' gives Streams, but 'dst' takes Nothing"),
         "{e}"
     );
 }
@@ -442,7 +430,7 @@ type = "dst"
 "#;
     let e = build_err(toml);
     assert!(
-        e.contains("outbound: protocol layers must be contiguous at the end of the list"),
+        e.contains("outbound: layer 'dst' gives Stream, but 'dst' takes Nothing"),
         "{e}"
     );
 }
@@ -460,7 +448,10 @@ type = "term"
 type = "dst"
 "#;
     let e = build_err(toml);
-    assert!(e.contains("takes"), "{e}");
+    assert!(
+        e.contains("stage 'noinput' must take a stream or datagram"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -487,34 +478,69 @@ type = "dst"
 async fn once_dialer_hands_out_its_stream_exactly_once() {
     let (a, mut b) = duplex(64);
     let dial = Dialer::Once(Arc::new(Mutex::new(Some(Box::pin(a)))));
-    let cx = Cx::default();
+    let mut cx = Cx::default();
 
-    let mut s = dial
-        .dial_to(
-            &cx,
-            Some(ConnectRequest {
-                addr: "x".into(),
-                port: 0,
-            }),
-        )
-        .await
-        .expect("first dial");
+    let mut s = dial.dial_to_stream(&mut cx).await.expect("first dial");
     s.write_all(b"ping").await.unwrap();
     s.shutdown().await.unwrap();
     let mut buf = Vec::new();
     b.read_to_end(&mut buf).await.unwrap();
     assert_eq!(buf, b"ping");
 
-    let err = match dial
-        .dial_to(
-            &cx,
-            Some(ConnectRequest {
-                addr: "x".into(),
-                port: 0,
-            }),
-        )
-        .await
-    {
+    let err = match dial.dial_to_stream(&mut cx).await {
+        Ok(_) => panic!("second dial must fail"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("already taken"), "{err:#}");
+}
+
+#[tokio::test]
+async fn dial_to_returns_stream_input_for_once_dialer() {
+    let (a, mut b) = duplex(64);
+    let dial = Dialer::Once(Arc::new(Mutex::new(Some(Box::pin(a)))));
+    let mut cx = Cx::default();
+
+    let mut s = match dial.dial_to(&mut cx).await.expect("generalized dial") {
+        Input::Stream(s) => s,
+        _ => panic!("expected stream input"),
+    };
+    s.write_all(b"ping").await.unwrap();
+    s.shutdown().await.unwrap();
+    let mut buf = Vec::new();
+    b.read_to_end(&mut buf).await.unwrap();
+    assert_eq!(buf, b"ping");
+
+    let err = match dial.dial_to(&mut cx).await {
+        Ok(_) => panic!("second dial must fail"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("already taken"), "{err:#}");
+}
+
+#[tokio::test]
+async fn dial_to_returns_datagram_input_for_dgram_once_dialer() {
+    let (a, mut b) = DatagramDuplex::new(64);
+    let dial = Dialer::DgramOnce(Arc::new(Mutex::new(Some(Box::pin(a)))));
+    let mut cx = Cx::default();
+
+    // The typed stream shortcut must refuse a datagram dialer loudly,
+    // without consuming the one-shot slot.
+    let err = match dial.dial_to_stream(&mut cx).await {
+        Ok(_) => panic!("stream dial on datagram dialer must fail"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("use dial_to_datagram"), "{err:#}");
+
+    let mut d = match dial.dial_to(&mut cx).await.expect("generalized dial") {
+        Input::Datagram(d) => d,
+        _ => panic!("expected datagram input"),
+    };
+    d.send(b"ping").await.unwrap();
+    let mut buf = [0u8; 64];
+    let n = b.recv(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"ping");
+
+    let err = match dial.dial_to(&mut cx).await {
         Ok(_) => panic!("second dial must fail"),
         Err(e) => e,
     };

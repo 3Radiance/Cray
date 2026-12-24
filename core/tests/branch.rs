@@ -230,7 +230,7 @@ fn branch_lone_listener_is_rejected() {
     let _g = lock_mu();
     // a bare listener gives Streams, not a socket
     let e = err(Engine::build_branch(&inbound_branch(&["src"]), &reg(), bcx));
-    assert!(e.contains("must give a single stream"), "{e}");
+    assert!(e.contains("last layer 'src' must be a passthrough"), "{e}");
 }
 
 #[test]

@@ -86,16 +86,12 @@ impl Layer for Term {
             let mut buf = Vec::new();
             s.read_to_end(&mut buf).await?;
 
-            let dialer = cx.get::<Dialer>().expect("dialer in cx").clone();
-            let mut out = dialer
-                .dial_to(
-                    cx,
-                    Some(ConnectRequest {
-                        addr: "example.com".into(),
-                        port: 443,
-                    }),
-                )
-                .await?;
+            let dialer = cx.get::<Dialer>().cloned().expect("dialer in cx");
+            cx.put(ConnectRequest {
+                addr: "example.com".into(),
+                port: 443,
+            });
+            let mut out = dialer.dial_to_stream(cx).await?;
             out.read_to_end(&mut buf).await?;
 
             OUT.lock().unwrap().extend_from_slice(&buf);
@@ -109,7 +105,7 @@ fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
 }
 
 /// WRAP layer putting a fake `ConnectRequest` into Cx and declaring it —
-/// stands in for a real inbound protocol (vless/http-proxy) that parses
+/// stands in for a real inbound protocol (uuid/http-proxy) that parses
 /// the target out of the client stream.
 struct FakeCrProvider;
 impl Layer for FakeCrProvider {
@@ -438,7 +434,7 @@ type = "dst"
 #[test]
 fn missing_terminal_is_rejected() {
     let e = build_err(&GOOD.replace("type = \"term\"", "type = \"wrap\""));
-    assert!(e.contains("protocol layers"), "{e}");
+    assert!(e.contains("no terminal (protocol) layer"), "{e}");
 }
 
 #[test]

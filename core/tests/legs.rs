@@ -129,17 +129,13 @@ impl Layer for DgramRelay {
             let n = rb.filled().len();
             let dialer = cx
                 .get::<Dialer>()
-                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?
-                .clone();
-            let mut d = dialer
-                .dial_to_datagram(
-                    cx,
-                    Some(ConnectRequest {
-                        addr: "stage-pipe".into(),
-                        port: 0,
-                    }),
-                )
-                .await?;
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
+            cx.put(ConnectRequest {
+                addr: "stage-pipe".into(),
+                port: 0,
+            });
+            let mut d = dialer.dial_to_datagram(cx).await?;
             let mut msg = b"relayed:".to_vec();
             msg.extend_from_slice(&buf[..n]);
             poll_fn(|cx| Pin::new(&mut d).poll_send(cx, &msg))
@@ -213,17 +209,13 @@ impl Layer for StreamPipeTerm {
             let _up = i.stream()?;
             let dialer = cx
                 .get::<Dialer>()
-                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?
-                .clone();
-            let mut w = dialer
-                .dial_to(
-                    cx,
-                    Some(ConnectRequest {
-                        addr: "example.com".into(),
-                        port: 443,
-                    }),
-                )
-                .await?;
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
+            cx.put(ConnectRequest {
+                addr: "example.com".into(),
+                port: 443,
+            });
+            let mut w = dialer.dial_to_stream(cx).await?;
             let mut buf = Vec::new();
             w.read_to_end(&mut buf).await?;
             DGRAM_LOG
@@ -319,17 +311,13 @@ impl Layer for DgramPipeTerm {
             let _up = i.datagram()?;
             let dialer = cx
                 .get::<Dialer>()
-                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?
-                .clone();
-            let mut w = dialer
-                .dial_to_datagram(
-                    cx,
-                    Some(ConnectRequest {
-                        addr: "example.com".into(),
-                        port: 443,
-                    }),
-                )
-                .await?;
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
+            cx.put(ConnectRequest {
+                addr: "example.com".into(),
+                port: 443,
+            });
+            let mut w = dialer.dial_to_datagram(cx).await?;
             poll_fn(|cx| Pin::new(&mut w).poll_send(cx, b"ping"))
                 .await
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
@@ -476,7 +464,10 @@ fn inbound_leg_stage_must_take_a_stream() {
         &reg(),
         bcx,
     ));
-    assert!(e.contains("takes"), "{e}");
+    assert!(
+        e.contains("stage 'badterm' must take a stream or datagram"),
+        "{e}"
+    );
 }
 
 #[test]
