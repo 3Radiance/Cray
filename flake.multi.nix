@@ -41,7 +41,7 @@
           ];
         };
 
-        proxyUrl = "http://127.0.0.1:10811";
+        proxyUrl = "http://127.0.0.1:10808";
 
         # --- Linux FHS shell (flake.nix + flake.linux merged) ---
         linuxFhs = pkgs.buildFHSEnv {

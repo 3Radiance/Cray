@@ -8,7 +8,7 @@ macro_rules! log_tag {
 }
 
 pub fn default_log_filter() -> EnvFilter {
-    EnvFilter::try_new("debug").expect("valid tracing env filter")
+    EnvFilter::try_new("info").expect("valid tracing env filter")
 }
 
 pub fn init_logging() {
@@ -26,10 +26,10 @@ pub fn init_logging() {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn default_log_filter_is_debug() {
+    fn default_log_filter_is_info() {
         let filter = super::default_log_filter();
 
-        assert_eq!(filter.to_string(), "debug");
+        assert_eq!(filter.to_string(), "info");
     }
 
     #[test]
