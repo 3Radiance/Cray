@@ -1,10 +1,11 @@
 # 03 — Local DNS server on top of 02.
-# `dispatch` spawns the tagged "dns-srv" leg at startup: a udp listener
-# (127.0.0.1:10053 here; use :53 or your TUN subnet resolver address in
-# production) whose terminal is the forwarder. The forwarder answers
-# from the resolver map only — on a miss it registers the name pending
-# and waits for the resolver loop to fill and wake it; it never talks
-# upstream itself, so there is exactly one DoH client in the process.
+# `main` is a standalone inbound leg: the resolver INIT layer spawns
+# the loop that owns the DoH branch below and fills the shared map,
+# udp listens on 127.0.0.1:10053 (use :53 or your TUN subnet resolver
+# address in production), and the forwarder terminal answers from
+# the map only — on a miss it registers the name pending and waits
+# for the resolver loop to fill and wake it; it never talks upstream
+# itself, so there is exactly one DoH client in the process.
 # Point your OS/browser DNS at 127.0.0.1:10053 to use it.
 # Paths are relative to the repo root.
 
@@ -20,27 +21,6 @@ request_timeout = 2
 branch = "doh"
 
 [[chains.inbound.layers]]
-type = "dispatch"
-tags = ["dns-srv"]
-
-[[chains.inbound.layers]]
-type = "tcp"
-addr = "127.0.0.1:10810"
-
-[[chains.inbound.layers]]
-type = "pipe"
-cr = false
-
-[[chains.outbound.layers]]
-type = "tcp"
-addr = "127.0.0.1:10811"
-
-# Local DNS leg: udp listener -> forwarder terminal.
-[[chains]]
-name = "dns-srv"
-tag = "dns-srv"
-
-[[chains.inbound.layers]]
 type = "udp"
 addr = "127.0.0.1:10053"
 gc_inerval_secs = 1
@@ -50,7 +30,7 @@ max_sessions = 16
 [[chains.inbound.layers]]
 type = "forwarder"
 
-# DoH branch (see 03).
+# DoH branch (same as in 02): plain outbound pipeline, no protocols.
 [[chains]]
 name = "doh"
 tag = "doh"

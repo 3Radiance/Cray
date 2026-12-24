@@ -1,6 +1,6 @@
 # 02 - Tunnel client with internal DNS for cray's own dials.
 # Inbound: tcp listener + http-proxy. Outbound: tcp -> tls -> http2
-# tunnel -> vless, the tcp target resolved through the resolver map.
+# tunnel -> uuid, the tcp target resolved through the resolver map.
 # The resolver INIT layer (first inbound layer) spawns the loop that
 # owns the DoH branch below and fills the shared map; no other
 # component talks upstream DNS. The branch dials the 8.8.8.8 IP
@@ -50,7 +50,7 @@ config = "conf/fingerprint/chrome/v153/http2.toml"
 
 # Protocol on top of the virtual stream.
 [[chains.outbound.layers]]
-type = "vless"
+type = "uuid"
 uuid = "11111111-1111-4111-8111-111111111111"
 
 # DoH branch: plain outbound pipeline, no protocols.
