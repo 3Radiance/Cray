@@ -151,7 +151,7 @@ impl Layer for Tcp {
                             "Dialing {}",
                             fixed
                                 .domain()
-                                .unwrap_or(fixed.ip().expect("Impossible").to_string())
+                                .unwrap_or_else(|| fixed.ip().expect("Impossible").to_string())
                         );
                         let port = self.port.clone().expect("checked at build");
                         let (ip, _) = lookup_host(fixed.clone(), false).await?;
