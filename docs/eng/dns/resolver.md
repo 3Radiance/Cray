@@ -9,8 +9,8 @@ INIT layer that initializes the global DNS map/modes and spawns the resolver loo
 
 | Field | Required | Meaning |
 |---|---|---|
-| `domain_mode` | yes | `DualStack` (ask A+AAAA, prefer A, then AAAA; ECH requests use HTTPS records), `Strict` (no system fallback), `Chilled` (system-resolver fallback). |
-| `resolver_mode` | yes | Resolver loop policy (see dns.md). |
+| `domain_mode` | yes | Which address families are served: `OnlyIpv4` (A records), `OnlyIpv6` (AAAA records), `DualStack` (plain lookups ask A+AAAA and prefer A, then AAAA; with ECH requested, HTTPS records take over). |
+| `resolver_mode` | yes | Failure policy: `Strict` (no fallback — a failed resolution is an error) or `Chilled` (fall back to the system resolver). See [dns.md](../dns.md) Modes. |
 | `interval` | yes | Tick interval in seconds; must be `> 0`. |
 | `request_timeout` | no (default `5`) | Per-query DoH timeout, seconds. |
 | `branch` | yes | Tag of the outbound **branch** chain used for DoH. Must be an outbound branch; dial it by IP literal (resolving dns.google through the resolver itself would deadlock). |
