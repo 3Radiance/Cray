@@ -3,6 +3,7 @@ use super::maps::{
     init_resolver_mode,
 };
 use anyhow::{Context, Result, bail};
+use cray_core::engine::EngineKind;
 use cray_core::{
     BoxFuture, BoxedStream, BuildCx, Cx, Engine, Input, Layer, Output, Ports, Side, log_tag,
 };
@@ -54,7 +55,10 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     init_domain_mode(cfg.domain_mode)?;
     init_resolver_mode(cfg.resolver_mode)?;
     init_map()?;
-    let eng = bcx.built_out_branch(cfg.branch)?;
+    let eng = bcx.built_branch(cfg.branch)?;
+    if eng.kind() != EngineKind::OutBranch {
+        bail!("resolver need outbound branch")
+    }
     if let Some(domains) = cfg.domains {
         let map = get_resolver_map()?;
         for record in domains {

@@ -152,7 +152,12 @@ pub async fn lookup_host(
             return Ok(res);
         }
     } else {
-        map.insert(record.clone(), DNSRes::NonResolved { waker: Vec::new() });
+        match map.entry(record.clone()) {
+            Entry::Vacant(e) => {
+                e.insert(DNSRes::NonResolved { waker: Vec::new() });
+            }
+            Entry::Occupied(_) => {}
+        }
     }
 
     let mut inner = Box::pin(ResolveFuture::new(record, map.clone()));
@@ -236,19 +241,24 @@ pub fn register_domain(addr: &str, ech: bool) -> Result<DNSReq> {
             if !ech && *domain_mode == DomainMode::DualStack {
                 let records = choice_record_dualstack(host, &domain_mode);
                 for record in &records {
-                    map.entry(record.clone())
-                        .or_insert(DNSRes::NonResolved { waker: Vec::new() });
+                    match map.entry(record.clone()) {
+                        Entry::Vacant(e) => {
+                            e.insert(DNSRes::NonResolved { waker: Vec::new() });
+                        }
+                        Entry::Occupied(_) => {}
+                    }
                 }
                 return Ok(records.first().unwrap().clone());
             } else {
                 let record = choice_record(host, ech, &domain_mode);
 
-                if map.contains_key(&record) {
-                    return Ok(record);
-                } else {
-                    map.insert(record.clone(), DNSRes::NonResolved { waker: Vec::new() });
-                    return Ok(record);
+                match map.entry(record.clone()) {
+                    Entry::Vacant(e) => {
+                        e.insert(DNSRes::NonResolved { waker: Vec::new() });
+                    }
+                    Entry::Occupied(_) => {}
                 }
+                return Ok(record);
             }
         }
     }

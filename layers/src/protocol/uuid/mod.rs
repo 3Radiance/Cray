@@ -10,37 +10,37 @@ use std::time::Duration;
 
 use crate::submit_layer;
 
-submit_layer!("vless", build);
+submit_layer!("uuid", build);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct VlessCfg {
+struct UuidCfg {
     uuid: Option<String>,
 }
 
 pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
-    let cfg: VlessCfg = params.clone().try_into()?;
+    let cfg: UuidCfg = params.clone().try_into()?;
     let uuid = match cfg.uuid {
         Some(u) => u,
-        None => return Err(anyhow!("Vless need uuid")),
+        None => return Err(anyhow!("uuid is required")),
     };
     let uuid = *uuid::Uuid::parse_str(&uuid)
         .map_err(|_| anyhow!("Invalid UUID format"))?
         .to_owned()
         .as_bytes();
 
-    Ok(Box::new(Vless {
+    Ok(Box::new(Uuid {
         uuid,
         side: bcx.side,
     }))
 }
 
-pub struct Vless {
+pub struct Uuid {
     side: Side,
     uuid: [u8; 16],
 }
 
-impl Layer for Vless {
+impl Layer for Uuid {
     fn ports(&self) -> Ports {
         Ports::TERMINAL
     }
@@ -68,8 +68,9 @@ impl Layer for Vless {
             match self.side {
                 Side::Inbound => {
                     let stream: BoxedStream = input.stream()?;
-                    let dialer: &Dialer = cx
+                    let dialer = cx
                         .get::<Dialer>()
+                        .cloned()
                         .ok_or_else(|| anyhow!("no Dialer in Cx"))?;
 
                     self.server(stream, dialer, cx).await?;
@@ -77,15 +78,17 @@ impl Layer for Vless {
                 }
                 Side::Outbound => {
                     let stream: BoxedStream = input.stream()?;
-                    let dialer: &Dialer = cx
+                    let dialer: Dialer = cx
                         .get::<Dialer>()
+                        .cloned()
                         .ok_or_else(|| anyhow!("no Dialer in Cx"))?;
                     let t = cx
                         .get::<ConnectRequest>()
+                        .cloned()
                         .ok_or_else(|| anyhow!("no ConnectRequest in Cx"))?;
-                    let wire = dialer.dial_to(cx, Some(t.clone())).await?;
+                    let wire = dialer.dial_to_stream(cx).await?;
 
-                    self.client(stream, wire, t, cx).await?;
+                    self.client(stream, wire, t).await?;
 
                     Ok(Output::Done)
                 }
@@ -94,18 +97,17 @@ impl Layer for Vless {
     }
 }
 
-impl Vless {
+impl Uuid {
     async fn client(
         &self,
         plain: BoxedStream,
         mut wire: BoxedStream,
-        t: &ConnectRequest,
-        _cx: &Cx,
+        t: ConnectRequest,
     ) -> Result<()> {
         log_tag!(
             info,
-            "VLESS",
-            "Client VLESS relay started for target {}:{}",
+            "UUID",
+            "Client Uuid relay started for target {}:{}",
             t.addr,
             t.port
         );
@@ -115,24 +117,29 @@ impl Vless {
             let mut plain = plain;
             let mut wire = wire;
             if let Err(e) = tokio::io::copy_bidirectional(&mut plain, &mut wire).await {
-                log_tag!(error, "VLESS", "Error copy_bidirectional: {e}");
+                log_tag!(error, "UUID", "Error copy_bidirectional: {e}");
             }
         });
         Ok(())
     }
 
-    async fn server(&self, mut wire: BoxedStream, dialer: &Dialer, cx: &Cx) -> Result<()> {
-        log_tag!(info, "VLESS", "Server VLESS relay started");
+    async fn server<'a>(
+        &self,
+        mut wire: BoxedStream,
+        dialer: Dialer,
+        cx: &'a mut Cx,
+    ) -> Result<()> {
+        log_tag!(info, "UUID", "Server UUID relay started");
         let req = handshake::server_handshake(&self.uuid, &mut wire).await?;
-        log_tag!(info, "VLESS", "Parsed upstream target: {:?}", req);
-
-        let plain = dialer.dial_to(cx, Some(req)).await?;
+        log_tag!(info, "UUID", "Parsed upstream target: {:?}", req);
+        cx.put(req);
+        let plain = dialer.dial_to_stream(cx).await?;
 
         tokio::spawn(async move {
             let mut plain = plain;
             let mut wire = wire;
             if let Err(e) = tokio::io::copy_bidirectional(&mut plain, &mut wire).await {
-                log_tag!(error, "VLESS", "Error copy_bidirectional: {e}");
+                log_tag!(error, "UUID", "Error copy_bidirectional: {e}");
             }
         });
 

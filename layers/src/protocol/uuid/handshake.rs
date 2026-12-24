@@ -10,9 +10,7 @@ where
     W: AsyncRead + AsyncWrite + Unpin + Send + Sync,
 {
     let mut buf = BytesMut::new();
-    buf.put_u8(0); // Version
     buf.put(uuid); // uuid
-    buf.put_u8(0); // addons len
     buf.put_u8(1); // cmd 1 = tcp 2 = udp
     buf.put_u16(port); // port
 
@@ -40,16 +38,10 @@ pub async fn server_handshake<P>(uuid: &[u8], plain: &mut P) -> Result<ConnectRe
 where
     P: AsyncRead + AsyncWrite + Unpin + Send + Sync,
 {
-    let mut skip_buf = [0u8; 1];
-    plain.read_exact(&mut skip_buf).await?;
-
     let mut recv_uuid = [0u8; 16];
     plain.read_exact(&mut recv_uuid).await?;
 
     ensure!(btls::memcmp::eq(&recv_uuid, uuid), "bad uuid");
-
-    let mut skip_buf = [0u8; 2];
-    plain.read_exact(&mut skip_buf).await?;
 
     let mut port = [0u8; 2];
     plain.read_exact(&mut port).await?;
@@ -74,7 +66,7 @@ where
             let addr_len = addr_len[0];
             let mut addr = vec![0u8; addr_len as usize];
             plain.read_exact(&mut addr).await?;
-            String::from_utf8(addr).unwrap()
+            String::from_utf8(addr)?
         }
         _ => bail!("Invalid ATYP"),
     };
