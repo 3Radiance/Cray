@@ -1,14 +1,15 @@
 //! ANY ports: a layer taking `Any` accepts either a stream or a datagram
 //! at runtime (it matches on `Input`), and a layer giving `Any` may
-//! produce either at runtime. Downstream typed layers (`Stream` /
-//! `Datagram` takers) may only follow through a bridge — the
-//! `ANY_STREAM` / `ANY_DGRAM` converters that narrow `Any` to a typed
-//! port. Feeding an `Any` giver straight into a typed taker is a build
-//! error (`feeds` in `core/src/chain.rs` only allows `(_, Any)`).
+//! produce either at runtime. Pairwise `feeds` permits `Any` in both
+//! directions; `check_world_flow` then propagates the one concrete
+//! world fixed by typed ports through each segment (`Any` passthroughs
+//! preserve it), terminals are checked against it, and legs/branches
+//! store it as their engine `world` for sub-engine boundary checks.
 
 use anyhow::{Result, bail};
 use cray_core::config::Chain as ChainConf;
 use cray_core::*;
+use std::collections::HashMap;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -138,6 +139,28 @@ impl Layer for ConvDgram {
                 Input::Stream(_) => bail!("convdgram: expected datagram, got stream"),
                 Input::None => bail!("convdgram: no input"),
             }
+        })
+    }
+}
+
+/// Concrete cross-world bridge: one datagram in, its payload as a stream out.
+struct BridgeDgramStream;
+impl Layer for BridgeDgramStream {
+    fn ports(&self) -> Ports {
+        Ports::DGRAM_STREAM
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let mut d = i.datagram()?;
+            let mut buf = vec![0u8; 64];
+            let mut rb = ReadBuf::new(&mut buf);
+            poll_fn(|cx| Pin::new(&mut d).poll_recv(cx, &mut rb))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let (a, mut b) = duplex(64);
+            b.write_all(rb.filled()).await?;
+            b.shutdown().await?;
+            Ok(Output::Stream(Box::pin(a)))
         })
     }
 }
@@ -300,6 +323,72 @@ fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
     Ok(Box::new(l))
 }
 
+/// Layer holding a sub-engine (router-style): builds a tagged leg/branch
+/// in `build()` and checks that the world flowing into it (`bcx.input`,
+/// threaded by `build_entries` as the previous layer's normalized
+/// `gives`) fits the sub-engine's declared world.
+struct HolderLeg {
+    eng: Arc<Engine>,
+}
+impl Layer for HolderLeg {
+    fn ports(&self) -> Ports {
+        Ports::WRAP_ANY
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            match i {
+                Input::Stream(s) => Ok(Output::Stream(s)),
+                Input::Datagram(d) => Ok(Output::Datagram(d)),
+                Input::None => bail!("holder: no input"),
+            }
+        })
+    }
+}
+
+fn holder_check(bcx: &BuildCx, world: Port) -> Result<()> {
+    fn concrete(p: Port) -> Option<Port> {
+        match p {
+            Port::Stream | Port::Streams => Some(Port::Stream),
+            Port::Datagram | Port::Datagrams => Some(Port::Datagram),
+            _ => None,
+        }
+    }
+    if let (Some(input), Some(want)) = (concrete(bcx.input), concrete(world))
+        && input != want
+    {
+        anyhow::bail!("holder: input world {input:?} does not fit engine world {want:?}");
+    }
+    Ok(())
+}
+
+fn holder_leg_factory(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
+    let tag = params
+        .get("tag")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("holderleg needs 'tag'"))?;
+    let eng = bcx.built_leg(tag.to_string())?;
+    let world = match eng.as_ref() {
+        Engine::InLeg { world, .. } | Engine::OutLeg { world, .. } => *world,
+        other => anyhow::bail!("holderleg: expected a leg, got {:?}", other.kind()),
+    };
+    holder_check(bcx, world)?;
+    Ok(Box::new(HolderLeg { eng }))
+}
+
+fn holder_branch_factory(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
+    let tag = params
+        .get("tag")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("holderbranch needs 'tag'"))?;
+    let eng = bcx.built_branch(tag.to_string())?;
+    let world = match eng.as_ref() {
+        Engine::InBranch { world, .. } | Engine::OutBranch { world, .. } => *world,
+        other => anyhow::bail!("holderbranch: expected a branch, got {:?}", other.kind()),
+    };
+    holder_check(bcx, world)?;
+    Ok(Box::new(HolderLeg { eng }))
+}
+
 fn reg() -> Registry {
     let mut r = Registry::new();
     r.add("srcstream", |_, _| b(SrcStream));
@@ -309,12 +398,15 @@ fn reg() -> Registry {
     r.add("anywrap", |_, _| b(AnyWrap));
     r.add("convstream", |_, _| b(ConvStream));
     r.add("convdgram", |_, _| b(ConvDgram));
+    r.add("bridge", |_, _| b(BridgeDgramStream));
     r.add("wrapstream", |_, _| b(WrapStream));
     r.add("termstream", |_, _| b(TermStream));
     r.add("termdgram", |_, _| b(TermDgram));
     r.add("termany", |_, _| b(TermAny));
     r.add("stagestream", |_, _| b(StageStream));
     r.add("stagedgram", |_, _| b(StageDgram));
+    r.add("holderleg", holder_leg_factory);
+    r.add("holderbranch", holder_branch_factory);
     r.add("dststream", |_, _| b(DstStream));
     r.add("dstdgram", |_, _| b(DstDgram));
     r
@@ -364,6 +456,7 @@ fn bcx(side: Side) -> BuildCx {
         side,
         chains: Default::default(),
         reg: Default::default(),
+        input: Port::Nothing,
     }
 }
 
@@ -422,24 +515,26 @@ fn any_source_to_any_wrap_builds_via_converter() {
 #[test]
 fn any_wrap_to_typed_terminal_is_rejected() {
     let _g = lock_mu();
+    // Any -> typed is allowed only when the typed side matches the
+    // world fixed upstream: datagram source vs stream terminal.
     let e = err(Engine::build_leg(
-        &inbound_leg(&["srcstream", "anywrap", "termstream"]),
+        &inbound_leg(&["srcdgram", "anywrap", "termstream"]),
         &reg(),
         bcx,
     ));
-    assert!(e.contains("anywrap") && e.contains("Any"), "{e}");
+    assert!(e.contains("termstream") && e.contains("Datagram"), "{e}");
 }
 
 #[test]
 fn any_wrap_to_typed_wrap_is_rejected() {
     let _g = lock_mu();
+    // Same mismatch, caught at the typed wrap inside the leg head.
     let e = err(Engine::build_leg(
-        &inbound_leg(&["srcstream", "anywrap", "wrapstream", "termstream"]),
+        &inbound_leg(&["srcdgram", "anywrap", "wrapstream", "termstream"]),
         &reg(),
         bcx,
     ));
-    assert!(e.contains("anywrap") && e.contains("wrapstream"), "{e}");
-    assert!(e.contains("Any"), "{e}");
+    assert!(e.contains("wrapstream") && e.contains("Datagram"), "{e}");
 }
 
 #[test]
@@ -584,4 +679,327 @@ async fn any_terminal_after_datagram_stage_runs() {
     );
     eng.run(Input::None, &Cx::default()).await.unwrap();
     assert_eq!(out(), "hello-dgram|staged");
+}
+
+// --- world propagation: Any passthrough preserves the upstream world ---
+
+#[test]
+fn stream_passthrough_to_typed_wrap_builds() {
+    let _g = lock_mu();
+    Engine::build_leg(
+        &inbound_leg(&["srcstream", "anywrap", "wrapstream", "termstream"]),
+        &reg(),
+        bcx,
+    )
+    .unwrap();
+}
+
+#[test]
+fn stream_passthrough_to_datagram_terminal_is_rejected() {
+    let _g = lock_mu();
+    let e = err(Engine::build_leg(
+        &inbound_leg(&["srcstream", "anywrap", "termdgram"]),
+        &reg(),
+        bcx,
+    ));
+    assert!(e.contains("termdgram") && e.contains("Datagram"), "{e}");
+}
+
+#[test]
+fn datagram_passthrough_to_stream_terminal_is_rejected() {
+    let _g = lock_mu();
+    let e = err(Engine::build_leg(
+        &inbound_leg(&["srcdgram", "anywrap", "termstream"]),
+        &reg(),
+        bcx,
+    ));
+    assert!(e.contains("termstream") && e.contains("Datagram"), "{e}");
+}
+
+#[test]
+fn stream_passthrough_to_wrong_converter_is_rejected() {
+    let _g = lock_mu();
+    // ConvDgram takes Any but gives Datagram while the world flowing
+    // into it is Stream.
+    let e = err(Engine::build_leg(
+        &inbound_leg(&["srcstream", "anywrap", "convdgram", "termdgram"]),
+        &reg(),
+        bcx,
+    ));
+    assert!(e.contains("convdgram"), "{e}");
+}
+
+#[test]
+fn branch_stream_passthrough_to_wrong_converter_is_rejected() {
+    let _g = lock_mu();
+    let e = err(Engine::build_branch(
+        &inbound_leg(&["srcstream", "anywrap", "convdgram"]),
+        &reg(),
+        bcx,
+    ));
+    assert!(e.contains("convdgram"), "{e}");
+}
+
+#[test]
+fn datagram_bridge_to_stream_builds() {
+    let _g = lock_mu();
+    Engine::build_leg(
+        &inbound_leg(&["srcdgram", "bridge", "termstream"]),
+        &reg(),
+        bcx,
+    )
+    .unwrap();
+}
+
+#[test]
+fn stream_into_datagram_bridge_is_rejected() {
+    let _g = lock_mu();
+    let e = err(Engine::build_leg(
+        &inbound_leg(&["srcstream", "bridge", "termstream"]),
+        &reg(),
+        bcx,
+    ));
+    assert!(e.contains("bridge") && e.contains("Datagram"), "{e}");
+}
+
+#[test]
+fn any_source_to_typed_wrap_builds_without_converter() {
+    let _g = lock_mu();
+    // Permissive demand: with no upstream world fixed, the typed
+    // downstream demand is accepted at build time.
+    Engine::build_leg(
+        &inbound_leg(&["srcanystream", "wrapstream", "termstream"]),
+        &reg(),
+        bcx,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn stream_passthrough_to_typed_terminal_runs() {
+    let _g = lock_mu();
+    OUT.lock().unwrap().clear();
+    let eng = Arc::new(
+        Engine::build_leg(
+            &inbound_leg(&["srcstream", "anywrap", "termstream"]),
+            &reg(),
+            bcx,
+        )
+        .unwrap(),
+    );
+    eng.run(Input::None, &Cx::default()).await.unwrap();
+    assert_eq!(out(), "hello-stream");
+}
+
+#[tokio::test]
+async fn datagram_bridge_to_stream_terminal_runs() {
+    let _g = lock_mu();
+    OUT.lock().unwrap().clear();
+    let eng = Arc::new(
+        Engine::build_leg(
+            &inbound_leg(&["srcdgram", "bridge", "termstream"]),
+            &reg(),
+            bcx,
+        )
+        .unwrap(),
+    );
+    eng.run(Input::None, &Cx::default()).await.unwrap();
+    assert_eq!(out(), "hello-dgram");
+}
+
+// --- holder layer: sub-engine input world check at build time -----------
+
+fn build_outer(toml: &str) -> Result<Engine> {
+    let app = AppConfig::parse(toml).unwrap();
+    let mut chains = HashMap::new();
+    for c in &app.chains {
+        if let Some(tag) = &c.tag {
+            chains.insert(tag.to_lowercase(), c.clone());
+        }
+    }
+    let main = app
+        .chains
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case("main"))
+        .expect("main chain")
+        .clone();
+    let reg = reg();
+    let bcx = |side: Side| BuildCx {
+        side,
+        chains: chains.clone(),
+        reg: reg.clone(),
+        input: Port::Nothing,
+    };
+    Engine::build_leg(&main, &reg, bcx)
+}
+
+const LEG_STREAM: &str = r#"
+[[chains]]
+name = "leg1"
+tag = "leg1"
+[[chains.inbound.layers]]
+type = "srcanystream"
+[[chains.inbound.layers]]
+type = "wrapstream"
+[[chains.inbound.layers]]
+type = "termstream"
+"#;
+
+const LEG_ANY: &str = r#"
+[[chains]]
+name = "legany"
+tag = "legany"
+[[chains.inbound.layers]]
+type = "srcanystream"
+[[chains.inbound.layers]]
+type = "anywrap"
+[[chains.inbound.layers]]
+type = "termany"
+"#;
+
+const BRANCH_DGRAM: &str = r#"
+[[chains]]
+name = "br1"
+tag = "br1"
+[[chains.inbound.layers]]
+type = "srcanystream"
+[[chains.inbound.layers]]
+type = "convdgram"
+"#;
+
+#[test]
+fn holder_leg_accepts_matching_input() {
+    let _g = lock_mu();
+    let toml = format!(
+        r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "srcstream"
+[[chains.inbound.layers]]
+type = "holderleg"
+tag = "leg1"
+[[chains.inbound.layers]]
+type = "termstream"
+{LEG_STREAM}"#
+    );
+    build_outer(&toml).unwrap();
+}
+
+#[test]
+fn holder_leg_rejects_mismatching_input() {
+    let _g = lock_mu();
+    let toml = format!(
+        r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "srcdgram"
+[[chains.inbound.layers]]
+type = "holderleg"
+tag = "leg1"
+[[chains.inbound.layers]]
+type = "termdgram"
+{LEG_STREAM}"#
+    );
+    let e = match build_outer(&toml) {
+        Ok(_) => panic!("expected holder input/world mismatch"),
+        Err(e) => format!("{e:#}"),
+    };
+    assert!(
+        e.contains("holderleg") && e.contains("Datagram") && e.contains("Stream"),
+        "{e}"
+    );
+}
+
+#[test]
+fn holder_leg_accepts_any_input() {
+    let _g = lock_mu();
+    let toml = format!(
+        r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "srcanystream"
+[[chains.inbound.layers]]
+type = "holderleg"
+tag = "leg1"
+[[chains.inbound.layers]]
+type = "termstream"
+{LEG_STREAM}"#
+    );
+    build_outer(&toml).unwrap();
+}
+
+#[test]
+fn holder_leg_any_world_accepts_datagram_input() {
+    let _g = lock_mu();
+    let toml = format!(
+        r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "srcdgram"
+[[chains.inbound.layers]]
+type = "holderleg"
+tag = "legany"
+[[chains.inbound.layers]]
+type = "termdgram"
+{LEG_ANY}"#
+    );
+    build_outer(&toml).unwrap();
+}
+
+#[test]
+fn holder_branch_rejects_mismatching_input() {
+    let _g = lock_mu();
+    let toml = format!(
+        r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "srcstream"
+[[chains.inbound.layers]]
+type = "holderbranch"
+tag = "br1"
+[[chains.inbound.layers]]
+type = "termstream"
+{BRANCH_DGRAM}"#
+    );
+    let e = match build_outer(&toml) {
+        Ok(_) => panic!("expected holder input/world mismatch"),
+        Err(e) => format!("{e:#}"),
+    };
+    assert!(e.contains("holderbranch"), "{e}");
+}
+
+#[test]
+fn holder_branch_accepts_matching_input() {
+    let _g = lock_mu();
+    let toml = format!(
+        r#"
+[[chains]]
+name = "main"
+[[chains.inbound.layers]]
+type = "srcdgram"
+[[chains.inbound.layers]]
+type = "holderbranch"
+tag = "br1"
+[[chains.inbound.layers]]
+type = "termdgram"
+{BRANCH_DGRAM}"#
+    );
+    build_outer(&toml).unwrap();
+}
+
+#[tokio::test]
+async fn any_source_datagram_into_typed_stream_terminal_fails_at_runtime() {
+    let _g = lock_mu();
+    OUT.lock().unwrap().clear();
+    // Builds under permissive demand semantics; the Any producer
+    // breaking the downstream demand surfaces only at runtime.
+    let eng = Arc::new(
+        Engine::build_leg(&inbound_leg(&["srcanydgram", "termstream"]), &reg(), bcx).unwrap(),
+    );
+    assert!(eng.run(Input::None, &Cx::default()).await.is_err());
 }

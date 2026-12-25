@@ -61,6 +61,7 @@ fn bcx_with_chains(side: Side) -> BuildCx {
         side,
         chains,
         reg: reg(),
+        input: Port::Nothing,
     }
 }
 
