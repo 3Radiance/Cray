@@ -21,6 +21,7 @@ uuid = { version = "1.8", features = ["v4"] }
 rand = { version = "0.9", features = ["small_rng"] }
 hex = "0.4"
 httparse = "1.8"
+termimad = "0.34"
 bytes = "1.12.1"
 http = "1.5.0"
 http2 = { version = "0.5.2", features = ["unstable"] }

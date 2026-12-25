@@ -27,7 +27,7 @@ struct Args {
     #[arg(long, value_name = "LAYER", num_args = 0..=1, default_missing_value = "")]
     layers: Option<String>,
 
-    /// Language for `--layers <name>` docs: "eng" (default) or "ru".f
+    /// Language for `--layers <name>` docs: "eng" (default) or "ru".
     #[arg(long, value_name = "LANG", default_value = "eng")]
     lang: String,
 
@@ -35,88 +35,13 @@ struct Args {
     github: bool,
 }
 
-fn render_md(doc: &str) -> String {
+fn print_doc(doc: &str) {
     use std::io::IsTerminal;
-    if !std::io::stdout().is_terminal() {
-        return doc.to_string();
+    if std::io::stdout().is_terminal() {
+        termimad::print_text(doc);
+    } else {
+        print!("{doc}");
     }
-    let mut out = String::with_capacity(doc.len() + 1024);
-    let mut in_code = false;
-    for line in doc.lines() {
-        if line.trim_start().starts_with("```") {
-            in_code = !in_code;
-            continue;
-        }
-        if in_code {
-            out.push_str(&format!("\x1b[2m{line}\x1b[0m\n"));
-            continue;
-        }
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('#') {
-            let text = trimmed.trim_start_matches('#').trim();
-            out.push_str(&format!("\x1b[1;36m{text}\x1b[0m\n"));
-            continue;
-        }
-        if !trimmed.is_empty()
-            && trimmed.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
-            && trimmed.contains('-')
-        {
-            continue; // table separator
-        }
-        if let Some(rest) = trimmed.strip_prefix("> ") {
-            out.push_str(&format!("\x1b[90m│\x1b[0m {}\n", inline(rest)));
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("- ") {
-            out.push_str(&format!("• {}\n", inline(rest)));
-            continue;
-        }
-        out.push_str(&inline(line));
-        out.push('\n');
-    }
-    out
-}
-
-/// Inline cleanup: `code` in cyan, **bold** bolded, [text](url) -> text.
-fn inline(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    let mut bold = false;
-    let mut code = false;
-    while let Some(c) = chars.next() {
-        if c == '*' && chars.peek() == Some(&'*') {
-            chars.next();
-            bold = !bold;
-            out.push_str(if bold { "\x1b[1m" } else { "\x1b[22m" });
-        } else if c == '`' {
-            code = !code;
-            out.push_str(if code { "\x1b[36m" } else { "\x1b[39m" });
-        } else if c == '[' {
-            // link: emit text, skip (url)
-            let mut text = String::new();
-            let mut closed = false;
-            for c in chars.by_ref() {
-                if c == ']' {
-                    closed = true;
-                    break;
-                }
-                text.push(c);
-            }
-            if closed && chars.peek() == Some(&'(') {
-                chars.next();
-                for c in chars.by_ref() {
-                    if c == ')' {
-                        break;
-                    }
-                }
-            }
-            out.push_str(&text);
-        } else {
-            out.push(c);
-        }
-    }
-    out.push_str("\x1b[0m");
-    out
 }
 
 fn check_one(path: &str, reg: &Registry) -> Result<()> {
@@ -164,7 +89,7 @@ async fn main() -> Result<()> {
         }
         return match cray_layers::layer_docs(name, &args.lang) {
             Some(doc) => {
-                print!("{}", render_md(doc));
+                print_doc(doc);
                 Ok(())
             }
             None => Err(anyhow::anyhow!(
