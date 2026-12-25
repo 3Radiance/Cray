@@ -13,6 +13,7 @@ fn bcx(side: Side) -> BuildCx {
         side,
         chains: Default::default(),
         reg: Default::default(),
+        input: cray_core::Port::Nothing,
     }
 }
 

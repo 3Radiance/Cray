@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 use cray_core::{
-    AppConfig, BoxFuture, BuildCx, Cx, Engine, Input, Layer, Output, Ports, Registry, Side,
+    AppConfig, BoxFuture, BuildCx, Cx, Engine, Input, Layer, Output, Port, Ports, Registry, Side,
 };
 use cray_layers::dns::maps::{DNSReq, DNSRes, get_resolver_map, init_map};
 use cray_layers::dns::resolver::start_resolver;
@@ -134,6 +134,7 @@ type = "fakedoh"
         side,
         chains: Default::default(),
         reg: reg.clone(),
+        input: Port::Nothing,
     })
     .unwrap();
     Arc::new(eng)
@@ -267,6 +268,7 @@ headers = "{}"
         side,
         chains: Default::default(),
         reg: reg.clone(),
+        input: Port::Nothing,
     })
     .unwrap();
     let eng = Arc::new(eng);

@@ -15,6 +15,7 @@ fn bcx(side: Side) -> BuildCx {
         side,
         chains: Default::default(),
         reg: Default::default(),
+        input: Port::Nothing,
     }
 }
 

@@ -29,6 +29,7 @@ fn bcx(side: Side) -> BuildCx {
         side,
         chains: Default::default(),
         reg: Default::default(),
+        input: Port::Nothing,
     }
 }
 
@@ -37,6 +38,7 @@ fn bcx_for(side: Side, tag: &str, conf: ChainConf) -> BuildCx {
         side,
         chains: std::collections::HashMap::from([(tag.to_owned(), conf)]),
         reg: reg(),
+        input: Port::Nothing,
     }
 }
 

@@ -280,6 +280,7 @@ headers = "{}"
         side,
         chains: Default::default(),
         reg: reg.clone(),
+        input: cray_core::Port::Nothing,
     })
     .context("build branch")?;
 

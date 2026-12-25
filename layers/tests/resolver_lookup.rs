@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use cray_core::{
-    AppConfig, BoxFuture, BuildCx, Cx, Engine, Input, Layer, Output, Ports, Registry, Side,
+    AppConfig, BoxFuture, BuildCx, Cx, Engine, Input, Layer, Output, Port, Ports, Registry, Side,
 };
 use cray_layers::dns::lookup_host;
 use cray_layers::dns::maps::{
@@ -336,6 +336,7 @@ type = "fakedoh"
         side,
         chains: Default::default(),
         reg: reg.clone(),
+        input: Port::Nothing,
     })
     .unwrap();
     Arc::new(eng)
