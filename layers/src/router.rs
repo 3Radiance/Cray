@@ -1,5 +1,5 @@
 use crate::submit_layer;
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use cray_core::{BoxFuture, BuildCx, Cx, Dialer, Input, Key, Layer, Output, Ports, Side};
 use cray_core::{Engine, log_tag};
 use serde::Deserialize;
@@ -77,6 +77,21 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     let cfg: RouterCfg = params.clone().try_into()?;
 
     let eng = { bcx.built(cfg.tag.to_lowercase())? };
+    if let Some(world) = eng.world() {
+        let both_concrete = matches!(world, cray_core::Port::Stream | cray_core::Port::Datagram)
+            && matches!(
+                bcx.input,
+                cray_core::Port::Stream | cray_core::Port::Datagram
+            );
+        if both_concrete && world != bcx.input {
+            bail!(
+                "layer above gives '{:?}', but chain: {} accepts '{:?}'",
+                bcx.input,
+                cfg.tag,
+                world
+            )
+        }
+    }
     Ok(Box::new(Router {
         side: bcx.side,
         eng: eng.clone(),
