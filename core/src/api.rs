@@ -93,6 +93,7 @@ pub struct BuildCx {
     pub side: Side,
     pub chains: HashMap<String, ChainConf>,
     pub reg: Registry,
+    pub input: Port,
 }
 
 impl BuildCx {
@@ -106,6 +107,7 @@ impl BuildCx {
             side,
             chains: self.chains.clone(),
             reg: self.reg.clone(),
+            input: self.input.clone(),
         };
         Ok(Arc::new(Engine::build(&conf, &self.reg, &bcx)?))
     }
@@ -120,6 +122,7 @@ impl BuildCx {
             side,
             chains: self.chains.clone(),
             reg: self.reg.clone(),
+            input: self.input.clone(),
         };
         let eng = Engine::build_leg(&conf, &self.reg, &bcx)?;
         if !matches!(eng.kind(), EngineKind::InLeg | EngineKind::OutLeg) {
@@ -142,6 +145,7 @@ impl BuildCx {
             side,
             chains: self.chains.clone(),
             reg: self.reg.clone(),
+            input: self.input.clone(),
         };
         let eng = Engine::build_branch(&conf, &self.reg, &bcx)?;
         if !matches!(eng.kind(), EngineKind::InBranch | EngineKind::OutBranch) {

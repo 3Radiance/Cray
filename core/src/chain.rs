@@ -16,12 +16,21 @@ pub struct Chain {
     pub entries: Vec<Entry>,
 }
 
+pub fn world_bcx(p: Port) -> Port {
+    match p {
+        Port::Stream | Port::Streams => Port::Stream,
+        Port::Datagram | Port::Datagrams => Port::Datagram,
+        port => port,
+    }
+}
+
 pub(crate) fn build_entries(
     specs: &[LayerSpec],
     bcx: &BuildCx,
     reg: &Registry,
     cfg: &ChainConf,
 ) -> Result<Vec<Entry>> {
+    let mut bcx = bcx.clone();
     specs
         .iter()
         .map(|s| {
@@ -32,7 +41,10 @@ pub(crate) fn build_entries(
                     reg.names().join(", ")
                 )
             })?;
-            let layer = f(&s.params, bcx).map_err(|e| anyhow!("layer '{}': {e:#}", s.name))?;
+            let layer = f(&s.params, &bcx).map_err(|e| anyhow!("layer '{}': {e:#}", s.name))?;
+            if layer.ports() != Ports::INIT {
+                bcx.input = world_bcx(layer.ports().gives);
+            }
             let timeout = cfg.resolve_timeout(s.timeout.as_ref(), layer.default_timeout())?;
             Ok(Entry {
                 name: s.name.clone(),
@@ -50,6 +62,7 @@ pub(crate) fn feeds(gives: Port, takes: Port) -> bool {
         (Port::Streams, Port::Stream) => true,
         (Port::Datagrams, Port::Datagram) => true,
         (_, Port::Any) => true,
+        (Port::Any, _) => true,
         _ => false,
     }
 }
@@ -60,6 +73,7 @@ pub(crate) fn feeds_passthrough(gives: Port, takes: Port) -> bool {
         (Port::Stream, Port::Stream | Port::Datagram)
             | (Port::Datagram, Port::Stream | Port::Datagram)
             | (_, Port::Any)
+            | (Port::Any, _)
     )
 }
 
@@ -69,6 +83,65 @@ pub(crate) fn feeds_non_proto_and_init(gives: Port, takes: Port) -> bool {
         (Port::Done, _) => false,
         _ => true,
     }
+}
+
+pub fn world(p: Port) -> Option<Port> {
+    match p {
+        Port::Stream | Port::Streams => Some(Port::Stream),
+        Port::Datagram | Port::Datagrams => Some(Port::Datagram),
+        _ => None,
+    }
+}
+
+pub(crate) fn check_world_flow(entries: &[Entry], label: &str) -> Result<Option<Port>> {
+    let mut known: Option<Port> = None;
+    for e in entries.iter().filter(|e| e.layer.ports() != Ports::INIT) {
+        let ports = e.layer.ports();
+        if let Some(w) = world(ports.takes)
+            && let Some(k) = known
+            && k != w
+        {
+            bail!(
+                "{label}: layer '{}' expects {:?} world, but previous layers give {:?}",
+                e.name,
+                w,
+                k
+            );
+        }
+        if let Some(w) = world(ports.takes) {
+            known = Some(w);
+        }
+
+        if ports.takes == Port::Any
+            && let Some(w) = world(ports.gives)
+            && let Some(k) = known
+            && k != w
+        {
+            bail!(
+                "{label}: layer '{}' gives {:?} world, but chain world is {:?}",
+                e.name,
+                w,
+                k
+            );
+        }
+        if let Some(w) = world(ports.gives) {
+            known = Some(w);
+        }
+    }
+    Ok(known)
+}
+
+pub(crate) fn check_terminal_world(terminal: &Entry, world: &Port) -> Result<()> {
+    let takes = terminal.layer.ports().takes;
+    if takes != Port::Any && *world != Port::Any && takes != *world {
+        bail!(
+            "terminal layer '{}' expects {:?} world, but chain world is {:?}",
+            terminal.name,
+            takes,
+            world
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn check_links(entries: &[Entry], label: &str) -> Result<()> {
@@ -284,57 +357,43 @@ pub(crate) fn check_gives_single(entries: &[Entry], label: &str) -> Result<()> {
 pub(crate) fn find_terminal_and_check(
     head_protos: Option<&mut Vec<Entry>>,
     dial_protos: Option<&mut Vec<Entry>>,
-) -> Result<Entry> {
-    let terminal = match (head_protos, dial_protos) {
+) -> Result<Option<Entry>> {
+    let terminal: Option<Entry> = match (head_protos, dial_protos) {
         (Some(h), Some(d)) => {
             let terminal = match (h.pop(), d.is_empty()) {
-                (Some(t), _) => t,
+                (Some(t), _) => Some(t),
                 (None, false) => {
-                    let terminal = if let Some(t) = d.pop() {
-                        t
-                    } else {
-                        bail!("no terminal (protocol) layer in outbound")
-                    };
+                    let terminal = if let Some(t) = d.pop() { Some(t) } else { None };
                     terminal
                 }
-                (None, true) => bail!("no terminal (protocol) layer in inbound or outbound"),
+                (None, true) => None,
             };
             terminal
         }
 
         (Some(h), None) => {
-            let terminal = if let Some(t) = h.pop() {
-                t
-            } else {
-                bail!("no terminal (protocol) layer in inbound")
-            };
+            let terminal = if let Some(t) = h.pop() { Some(t) } else { None };
             terminal
         }
 
         (None, Some(d)) => {
-            let terminal = if let Some(t) = d.pop() {
-                t
-            } else {
-                bail!("no terminal (protocol) layer in outbound")
-            };
+            let terminal = if let Some(t) = d.pop() { Some(t) } else { None };
             terminal
         }
 
-        (None, None) => {
-            return Err(anyhow!(
-                "both inbound and outbound are empty, nothing to build"
-            ));
-        }
+        (None, None) => None,
     };
 
-    ensure!(
-        matches!(
-            terminal.layer.ports().takes,
-            Port::Stream | Port::Datagram | Port::Any
-        ),
-        "terminal layer '{}' must take a stream or datagram or any",
-        terminal.name
-    );
+    if let Some(terminal) = &terminal {
+        ensure!(
+            matches!(
+                terminal.layer.ports().takes,
+                Port::Stream | Port::Datagram | Port::Any
+            ),
+            "terminal layer '{}' must take a stream or datagram or any",
+            terminal.name
+        );
+    }
 
     Ok(terminal)
 }

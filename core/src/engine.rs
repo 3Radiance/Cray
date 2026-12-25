@@ -2,7 +2,8 @@ use crate::api::{BoxFuture, BuildCx, Input, Output, Port, Side};
 use crate::chain::{
     Chain, Entry, build_entries, check_gives_single, check_inbound_handoff, check_links,
     check_links_leg, check_links_passthrough, check_requirements, check_requirements_legs,
-    check_requires_branch, check_terminal, find_terminal_and_check, split_protocols,
+    check_requires_branch, check_terminal, check_terminal_world, check_world_flow,
+    find_terminal_and_check, split_protocols,
 };
 use crate::config::{AppConfig, Chain as ChainConf};
 use crate::cx::{Cx, Key};
@@ -30,21 +31,25 @@ pub enum Engine {
         head_stages: Vec<Arc<Entry>>,
         terminal: Entry,
         requires: Vec<Key>,
+        world: Port,
     },
     OutLeg {
         terminal: Entry,
         dialer: Dialer,
         requires: Vec<Key>,
+        world: Port,
     },
     InBranch {
         branch: Arc<Chain>,
         requires: Vec<Key>,
         provided: Vec<Key>,
+        world: Port,
     },
     OutBranch {
         branch: Arc<Chain>,
         requires: Vec<Key>,
         provided: Vec<Key>,
+        world: Port,
     },
 }
 
@@ -84,12 +89,37 @@ impl Engine {
         let mut head_protos = split_protocols(&mut head, "inbound")?;
         let mut dial_protos = split_protocols(&mut dial, "outbound")?;
 
-        let terminal = find_terminal_and_check(Some(&mut head_protos), Some(&mut dial_protos))?;
+        let terminal = {
+            if let Some(head_terminal) = find_terminal_and_check(Some(&mut head_protos), None)? {
+                let head_world = check_world_flow(&head, "inbound")?.unwrap_or(Port::Any);
+                check_terminal_world(&head_terminal, &head_world)?;
+                head_terminal
+            } else if let Some(dial_terminal) =
+                find_terminal_and_check(None, Some(&mut dial_protos))?
+            {
+                let dial_world = check_world_flow(&dial, "outbound")?.unwrap_or(Port::Any);
+                // A dial stage taking the other world is an adapter
+                // (e.g. DgramStage over a stream dialer): the terminal
+                // demand is legitimately converted there.
+                let adapted = dial_protos.iter().any(|s| {
+                    let t = s.layer.ports().takes;
+                    (t == Port::Datagram && dial_world == Port::Stream)
+                        || (t == Port::Stream && dial_world == Port::Datagram)
+                });
+                if !adapted {
+                    check_terminal_world(&dial_terminal, &dial_world)?;
+                }
+                dial_terminal
+            } else {
+                return Err(anyhow!(
+                    "no terminal (protocol) layer in inbound or outbound"
+                ));
+            }
+        };
 
         check_requirements(&head, &head_protos, &dial, &dial_protos, &terminal)?;
         check_inbound_handoff(&head, &head_protos, &terminal)?;
         check_gives_single(&dial, "outbound")?;
-
         let dialer = make_dialer(dial, dial_protos)?;
 
         Ok(Engine::Full {
@@ -113,17 +143,26 @@ impl Engine {
             }
             check_links_leg(&head, "inbound")?;
             let mut head_protos = split_protocols(&mut head, "inbound")?;
-            let terminal = find_terminal_and_check(Some(&mut head_protos), None)?;
+            let terminal = find_terminal_and_check(Some(&mut head_protos), None)?
+                .ok_or_else(|| anyhow!("both inbound and outbound are empty, nothing to build"))?;
 
             let req =
                 check_requirements_legs(Some(&head), Some(&head_protos), None, None, &terminal)?;
             check_inbound_handoff(&head, &head_protos, &terminal)?;
+            let world = check_world_flow(&head, "inbound")?.unwrap_or(Port::Any);
+            check_terminal_world(&terminal, &world)?;
+            let world = if terminal.layer.ports().takes == Port::Any {
+                world
+            } else {
+                terminal.layer.ports().takes
+            };
 
             return Ok(Engine::InLeg {
                 head: Arc::new(Chain { entries: head }),
                 head_stages: head_protos.into_iter().map(Arc::new).collect(),
                 terminal,
                 requires: req,
+                world: world,
             });
         }
 
@@ -135,11 +174,27 @@ impl Engine {
             }
             check_links_leg(&dial, "outbound")?;
             let mut dial_protos = split_protocols(&mut dial, "outbound")?;
-            let terminal = find_terminal_and_check(None, Some(&mut dial_protos))?;
+            let terminal = find_terminal_and_check(None, Some(&mut dial_protos))?
+                .ok_or_else(|| anyhow!("both inbound and outbound are empty, nothing to build"))?;
 
             let req =
                 check_requirements_legs(None, None, Some(&dial), Some(&dial_protos), &terminal)?;
             check_gives_single(&dial, "outbound")?;
+            let world = check_world_flow(&dial, "outbound")?.unwrap_or(Port::Any);
+            // Same adapter exemption as in the full-chain dial branch.
+            let adapted = dial_protos.iter().any(|s| {
+                let t = s.layer.ports().takes;
+                (t == Port::Datagram && world == Port::Stream)
+                    || (t == Port::Stream && world == Port::Datagram)
+            });
+            if !adapted {
+                check_terminal_world(&terminal, &world)?;
+            }
+            let world = if terminal.layer.ports().takes == Port::Any {
+                world
+            } else {
+                terminal.layer.ports().takes
+            };
 
             let dialer = make_dialer(dial, dial_protos)?;
 
@@ -147,6 +202,7 @@ impl Engine {
                 terminal,
                 dialer,
                 requires: req,
+                world,
             });
         }
 
@@ -173,10 +229,13 @@ impl Engine {
             check_links_passthrough(&head, "inbound")?;
             let (req, prov) = check_requires_branch(&head);
             check_gives_single(&head, "inbound")?;
+            let world = check_world_flow(&head, "inbound")?;
+
             return Ok(Engine::InBranch {
                 branch: Arc::new(Chain { entries: head }),
                 requires: req,
                 provided: prov,
+                world: world.unwrap_or(Port::Any),
             });
         }
         if let Some(out) = &cfg.outbound {
@@ -191,10 +250,13 @@ impl Engine {
             check_links_passthrough(&dial, "outbound")?;
             let (req, prov) = check_requires_branch(&dial);
             check_gives_single(&dial, "outbound")?;
+            let world = check_world_flow(&dial, "outbound")?;
+
             return Ok(Engine::OutBranch {
                 branch: Arc::new(Chain { entries: dial }),
                 requires: req,
                 provided: prov,
+                world: world.unwrap_or(Port::Any),
             });
         }
 
@@ -300,6 +362,16 @@ impl Engine {
         }
     }
 
+    pub fn world(&self) -> Option<Port> {
+        match &self {
+            Engine::Full { .. } => None,
+            Engine::InLeg { world, .. } => Some(world.clone()),
+            Engine::OutLeg { world, .. } => Some(world.clone()),
+            Engine::InBranch { world, .. } => Some(world.clone()),
+            Engine::OutBranch { world, .. } => Some(world.clone()),
+        }
+    }
+
     pub fn provided(&self) -> Vec<Key> {
         match &self {
             Engine::Full { .. } => Vec::new(),
@@ -350,6 +422,7 @@ pub fn build_chains(cfg: &AppConfig, reg: &Registry) -> Result<Arc<Engine>> {
         side,
         chains: chains.clone(),
         reg: reg.clone(),
+        input: Port::Nothing,
     };
 
     let main_built = Engine::build(main, reg, bcx)?;
