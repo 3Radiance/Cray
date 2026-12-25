@@ -30,32 +30,44 @@ pub enum Dialer {
     DgramOnce(Arc<Mutex<Option<BoxedDatagram>>>),
 }
 impl Dialer {
-    fn lazy_chain(chain: &Arc<Chain>, cx: &Cx) -> Input {
+    fn lazy_chain(chain: &Arc<Chain>, cx: &Cx) -> (Input, Arc<Mutex<Option<Cx>>>) {
+        let cell: Arc<Mutex<Option<Cx>>> = Arc::new(Mutex::new(None));
         let mut input = Input::None;
         for i in 0..chain.entries.len() {
             let chain = chain.clone();
-            let mut cx = cx.clone();
+            let cell = cell.clone();
+            let captured = cx.clone();
             let fut = async move {
                 log_tag!(debug, "DIALER", "calling layer: {}", chain.entries[i].name);
-                match with_timeout(
+                let mut cx = cell.lock().unwrap().take().unwrap_or(captured);
+                let result = match with_timeout(
                     &chain.entries[i].name,
                     chain.entries[i].timeout,
                     chain.entries[i].layer.call(input, &mut cx),
                 )
-                .await?
+                .await
                 {
-                    Output::Stream(s) => Ok(Input::Stream(s)),
-                    Output::Datagram(s) => Ok(Input::Datagram(s)),
-                    Output::Skip(inp) => Ok(inp),
-                    _ => bail!(
+                    std::result::Result::Ok(Output::Stream(s)) => Ok(Input::Stream(s)),
+                    std::result::Result::Ok(Output::Datagram(s)) => Ok(Input::Datagram(s)),
+                    std::result::Result::Ok(Output::Skip(inp)) => Ok(inp),
+                    std::result::Result::Ok(_) => bail!(
                         "dial chain: layer '{}' must give a single",
                         chain.entries[i].name
                     ),
-                }
+                    Err(e) => Err(e),
+                };
+                *cell.lock().unwrap() = Some(cx);
+                result
             };
             input = Input::Lazy(Box::new(LazyInput::new(Box::pin(fut))));
         }
-        input
+        (input, cell)
+    }
+
+    fn write_back(cx: &mut Cx, cell: &Arc<Mutex<Option<Cx>>>) {
+        if let Some(final_cx) = cell.lock().unwrap().take() {
+            *cx = final_cx;
+        }
     }
 
     fn ensure_lazy(input: Input) -> LazyInput {
@@ -98,8 +110,11 @@ impl Dialer {
     pub async fn dial_to<'a>(&self, cx: &'a mut Cx) -> Result<Input> {
         match self {
             Dialer::Chain(chain) => {
-                let mut lazy = Self::ensure_lazy(Self::lazy_chain(chain, cx));
-                Self::flush_lazy(&mut lazy).await?;
+                let (input, cell) = Self::lazy_chain(chain, cx);
+                let mut lazy = Self::ensure_lazy(input);
+                let flushed = Self::flush_lazy(&mut lazy).await;
+                Self::write_back(cx, &cell);
+                flushed?;
                 Self::thawed_input(lazy)
             }
             Dialer::Stage { below, stage } => {
@@ -150,8 +165,11 @@ impl Dialer {
     pub async fn dial_to_stream<'a>(&self, cx: &'a mut Cx) -> Result<BoxedStream> {
         match self {
             Dialer::Chain(chain) => {
-                let mut lazy = Self::ensure_lazy(Self::lazy_chain(chain, cx));
-                Self::flush_lazy(&mut lazy).await?;
+                let (input, cell) = Self::lazy_chain(chain, cx);
+                let mut lazy = Self::ensure_lazy(input);
+                let flushed = Self::flush_lazy(&mut lazy).await;
+                Self::write_back(cx, &cell);
+                flushed?;
                 Self::thawed_stream(lazy)
             }
             Dialer::Stage { below, stage } => {
@@ -180,8 +198,11 @@ impl Dialer {
     pub async fn dial_to_datagram<'a>(&self, cx: &'a mut Cx) -> Result<BoxedDatagram> {
         match &self {
             Dialer::Chain(chain) => {
-                let mut lazy = Self::ensure_lazy(Self::lazy_chain(chain, cx));
-                Self::flush_lazy(&mut lazy).await?;
+                let (input, cell) = Self::lazy_chain(chain, cx);
+                let mut lazy = Self::ensure_lazy(input);
+                let flushed = Self::flush_lazy(&mut lazy).await;
+                Self::write_back(cx, &cell);
+                flushed?;
                 Self::thawed_datagram(lazy)
             }
             Dialer::DgramStage { below, stage } => {
@@ -213,6 +234,8 @@ pub struct LazyInput {
     pending_dgrams: VecDeque<Vec<u8>>,
 }
 
+// SAFETY: LazyInput is only ever polled through Pin<&mut Self>;
+// the stored future is never polled concurrently.
 unsafe impl Sync for LazyInput {}
 
 enum LazyState {
