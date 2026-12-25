@@ -223,7 +223,7 @@ two item worlds — streams and datagrams — with the same roles mirrored
 | `Ports::SOURCE_DGRAM` / `LISTENER_DGRAM` | `Nothing` | `Datagram` / `Datagrams` | Datagram source / listener (`udp`) |
 | `Ports::WRAP_DGRAM` / `ACCEPT_DGRAM` / `TERMINAL_DGRAM` | `Datagram` | `Datagram` / `Datagrams` / `Done` | Datagram transform / multiplex / protocol (no built-in layers use these yet) |
 | bridges (`DGRAM_STREAM`, `STREAM_DGRAM`, `DGRAM_STREAMS`, `STREAM_DGRAMS`) | one single item of the other world | one single item (or acceptor) | Cross-world single links — the link validator accepts `Stream -> Datagram` and `Datagram -> Stream` |
-| `*_ANY` (`SOURCE_ANY`, `WRAP_ANY`, `TERMINAL_ANY`, `ANY_STREAM`, `ANY_DGRAM`, ...) | `Any` | `Any` / `Done` | Either world, decided at runtime: an `Any` taker accepts a stream or a datagram (it matches on `Input`), an `Any` giver may produce either, and `Any → Any` passes the world through unchanged. A typed taker may only follow through a bridge (`ANY_STREAM` / `ANY_DGRAM`): `feeds` lets anything feed an `Any` taker, while `check_gives_single` rejects a trailing `Any` giver in dial/branch chains. `TERMINAL_ANY` is a valid terminal; the stage pipe into it is built for the world actually flowing into the preceding stage |
+| `*_ANY` (`SOURCE_ANY`, `WRAP_ANY`, `TERMINAL_ANY`, `ANY_STREAM`, `ANY_DGRAM`, ...) | `Any` | `Any` / `Done` | Either world, decided at runtime: an `Any` taker accepts a stream or a datagram (it matches on `Input`), an `Any` giver may produce either, and `Any → Any` passes the world through unchanged. Build checks are propagation-based, not pairwise: `feeds` allows `Any` in both directions, `check_world_flow` tracks the single concrete world fixed by typed ports (`Any` leaves it unchanged; contradictions are rejected), `check_terminal_world` applies it at terminals, and legs/branches store the result as their engine `world`. Dial/branch segments still must hand out a single typed port unless the next layer takes `Any` (`check_gives_single`), so `ANY_STREAM` / `ANY_DGRAM` bridges remain the way to narrow `Any` in a dial chain. `TERMINAL_ANY` is a valid terminal; the stage pipe into it is built for the world actually flowing into the preceding stage |
 
 Real layers:
 
@@ -241,7 +241,7 @@ Chain classification and rules the engine enforces at startup
 - **Full** (both sides): ignoring `INIT` layers, the first layer on each side
   must take `Nothing`; neighbors must link up (`feeds`: `Stream`/`Datagram`
   feed a single-stream/datagram taker — cross-world single links included —
-  `Streams` → `Stream`, `Datagrams` → `Datagram`, anything → `Any`); protocol layers
+  `Streams` → `Stream`, `Datagrams` → `Datagram`, anything → `Any`, `Any` → anything); protocol layers
   (`gives = Done`) must be contiguous at the end, exactly one becomes the
   terminal and the rest run as stages above it; every outbound transport
   layer must give a single `Stream`/`Datagram` so the side can be used for
@@ -402,7 +402,12 @@ chain, collected before `main` is built. Resolve on demand at build time:
 `bcx.built_branch(tag)` build only legs/branches, and
 `bcx.built_layer(name, params)` builds another layer by name from the
 registry (it inherits the caller's side/chains/registry; forwarding the
-built layer's `requires()`/`provides()` outward is your job). Storing `side` in
+built layer's `requires()`/`provides()` outward is your job).
+`bcx.input` carries the previous layer's normalized `gives` (threaded
+by `build_entries`, `INIT` layers skipped), and legs/branches expose
+their resulting world as the engine's `world` — a layer holding a
+sub-engine compares the two and rejects mismatches at build time.
+Storing `side` in
 your struct is not required in general (`pipe`, for example, does not keep
 it); store it if your layer behaves differently inbound and outbound.
 
