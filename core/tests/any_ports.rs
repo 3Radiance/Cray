@@ -103,6 +103,7 @@ impl Layer for AnyWrap {
             match i {
                 Input::Stream(s) => Ok(Output::Stream(s)),
                 Input::Datagram(d) => Ok(Output::Datagram(d)),
+                Input::Lazy(f) => Ok(Output::Skip(Input::Lazy(f))),
                 Input::None => bail!("anywrap: no input"),
             }
         })
@@ -120,6 +121,7 @@ impl Layer for ConvStream {
             match i {
                 Input::Stream(s) => Ok(Output::Stream(s)),
                 Input::Datagram(_) => bail!("convstream: expected stream, got datagram"),
+                Input::Lazy(f) => Ok(Output::Stream(Box::pin(*f))),
                 Input::None => bail!("convstream: no input"),
             }
         })
@@ -137,6 +139,7 @@ impl Layer for ConvDgram {
             match i {
                 Input::Datagram(d) => Ok(Output::Datagram(d)),
                 Input::Stream(_) => bail!("convdgram: expected datagram, got stream"),
+                Input::Lazy(f) => Ok(Output::Datagram(Box::pin(*f))),
                 Input::None => bail!("convdgram: no input"),
             }
         })
@@ -233,6 +236,12 @@ impl Layer for TermAny {
                         .map_err(|e| anyhow::anyhow!("{e:#}"))?;
                     record(rb.filled());
                 }
+                Input::Lazy(f) => {
+                    let mut s = Box::pin(*f);
+                    let mut buf = Vec::new();
+                    s.read_to_end(&mut buf).await?;
+                    record(&buf);
+                }
                 Input::None => bail!("termany: no input"),
             }
             Ok(Output::Done)
@@ -327,9 +336,7 @@ fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
 /// in `build()` and checks that the world flowing into it (`bcx.input`,
 /// threaded by `build_entries` as the previous layer's normalized
 /// `gives`) fits the sub-engine's declared world.
-struct HolderLeg {
-    eng: Arc<Engine>,
-}
+struct HolderLeg;
 impl Layer for HolderLeg {
     fn ports(&self) -> Ports {
         Ports::WRAP_ANY
@@ -339,6 +346,7 @@ impl Layer for HolderLeg {
             match i {
                 Input::Stream(s) => Ok(Output::Stream(s)),
                 Input::Datagram(d) => Ok(Output::Datagram(d)),
+                Input::Lazy(f) => Ok(Output::Skip(Input::Lazy(f))),
                 Input::None => bail!("holder: no input"),
             }
         })
@@ -372,7 +380,7 @@ fn holder_leg_factory(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Lay
         other => anyhow::bail!("holderleg: expected a leg, got {:?}", other.kind()),
     };
     holder_check(bcx, world)?;
-    Ok(Box::new(HolderLeg { eng }))
+    Ok(Box::new(HolderLeg))
 }
 
 fn holder_branch_factory(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
@@ -386,7 +394,7 @@ fn holder_branch_factory(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn 
         other => anyhow::bail!("holderbranch: expected a branch, got {:?}", other.kind()),
     };
     holder_check(bcx, world)?;
-    Ok(Box::new(HolderLeg { eng }))
+    Ok(Box::new(HolderLeg))
 }
 
 fn reg() -> Registry {
