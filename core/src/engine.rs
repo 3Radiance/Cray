@@ -543,6 +543,7 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
                         Input::Stream(_) => Port::Stream,
                         Input::Datagram(_) => Port::Datagram,
                         Input::None => st.layer.ports().takes,
+                        Input::Lazy(_) => st.layer.ports().takes,
                     },
                     other => other,
                 };

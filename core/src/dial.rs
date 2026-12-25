@@ -1,11 +1,19 @@
-use crate::api::{BoxedDatagram, BoxedStream, Input, Output};
+use crate::api::{
+    AsyncDatagramRead, AsyncDatagramWrite, BoxedDatagram, BoxedStream, Input, Output,
+};
 use crate::chain::{Chain, Entry};
 use crate::cx::Cx;
 use crate::dgram::DatagramDuplex;
 use crate::engine::with_timeout;
 use crate::log_tag;
 use anyhow::{Ok, Result, anyhow, bail};
+use std::collections::VecDeque;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 #[derive(Clone)]
 pub enum Dialer {
@@ -22,20 +30,77 @@ pub enum Dialer {
     DgramOnce(Arc<Mutex<Option<BoxedDatagram>>>),
 }
 impl Dialer {
+    fn lazy_chain(chain: &Arc<Chain>, cx: &Cx) -> Input {
+        let mut input = Input::None;
+        for i in 0..chain.entries.len() {
+            let chain = chain.clone();
+            let mut cx = cx.clone();
+            let fut = async move {
+                log_tag!(debug, "DIALER", "calling layer: {}", chain.entries[i].name);
+                match with_timeout(
+                    &chain.entries[i].name,
+                    chain.entries[i].timeout,
+                    chain.entries[i].layer.call(input, &mut cx),
+                )
+                .await?
+                {
+                    Output::Stream(s) => Ok(Input::Stream(s)),
+                    Output::Datagram(s) => Ok(Input::Datagram(s)),
+                    Output::Skip(inp) => Ok(inp),
+                    _ => bail!(
+                        "dial chain: layer '{}' must give a single",
+                        chain.entries[i].name
+                    ),
+                }
+            };
+            input = Input::Lazy(Box::new(LazyInput::new(Box::pin(fut))));
+        }
+        input
+    }
+
+    fn ensure_lazy(input: Input) -> LazyInput {
+        match input {
+            Input::Lazy(l) => *l,
+            Input::Stream(s) => LazyInput::new(Box::pin(async move { Ok(Input::Stream(s)) })),
+            Input::Datagram(s) => LazyInput::new(Box::pin(async move { Ok(Input::Datagram(s)) })),
+            Input::None => LazyInput::new(Box::pin(async { Ok(Input::None) })),
+        }
+    }
+    async fn flush_lazy(lazy: &mut LazyInput) -> Result<()> {
+        std::future::poll_fn(|cx| Pin::new(&mut *lazy).poll_flush(cx))
+            .await
+            .map_err(anyhow::Error::from)
+    }
+
+    fn thawed_stream(lazy: LazyInput) -> Result<BoxedStream> {
+        match &lazy.state {
+            LazyState::Up(Input::Stream(_)) => Ok(Box::pin(lazy)),
+            LazyState::Up(Input::Datagram(_)) => bail!("expected stream input, got datagram"),
+            _ => bail!("dial chain gave no stream"),
+        }
+    }
+
+    fn thawed_datagram(lazy: LazyInput) -> Result<BoxedDatagram> {
+        match &lazy.state {
+            LazyState::Up(Input::Datagram(_)) => Ok(Box::pin(lazy)),
+            LazyState::Up(Input::Stream(_)) => bail!("expected datagram input, got stream"),
+            _ => bail!("dial chain gave no datagram"),
+        }
+    }
+
+    fn thawed_input(lazy: LazyInput) -> Result<Input> {
+        match lazy.state {
+            LazyState::Up(input) => Ok(input),
+            _ => bail!("dial chain gave no output"),
+        }
+    }
+
     pub async fn dial_to<'a>(&self, cx: &'a mut Cx) -> Result<Input> {
         match self {
             Dialer::Chain(chain) => {
-                let mut input = Input::None;
-                for e in &chain.entries {
-                    log_tag!(debug, "DIALER", "calling layer: {}", e.name);
-                    match with_timeout(&e.name, e.timeout, e.layer.call(input, cx)).await? {
-                        Output::Stream(s) => input = Input::Stream(s),
-                        Output::Datagram(s) => input = Input::Datagram(s),
-                        Output::Skip(inp) => input = inp,
-                        _ => bail!("dial chain: layer '{}' must give a single", e.name),
-                    }
-                }
-                Ok(input)
+                let mut lazy = Self::ensure_lazy(Self::lazy_chain(chain, cx));
+                Self::flush_lazy(&mut lazy).await?;
+                Self::thawed_input(lazy)
             }
             Dialer::Stage { below, stage } => {
                 let (a, b) = tokio::io::duplex(32 * 1024);
@@ -85,17 +150,9 @@ impl Dialer {
     pub async fn dial_to_stream<'a>(&self, cx: &'a mut Cx) -> Result<BoxedStream> {
         match self {
             Dialer::Chain(chain) => {
-                let mut input = Input::None;
-                for e in &chain.entries {
-                    log_tag!(debug, "DIALER", "calling layer: {}", e.name);
-                    match with_timeout(&e.name, e.timeout, e.layer.call(input, cx)).await? {
-                        Output::Stream(s) => input = Input::Stream(s),
-                        Output::Datagram(s) => input = Input::Datagram(s),
-                        Output::Skip(inp) => input = inp,
-                        _ => bail!("dial chain: layer '{}' must give a single stream", e.name),
-                    }
-                }
-                input.stream()
+                let mut lazy = Self::ensure_lazy(Self::lazy_chain(chain, cx));
+                Self::flush_lazy(&mut lazy).await?;
+                Self::thawed_stream(lazy)
             }
             Dialer::Stage { below, stage } => {
                 let (a, b) = tokio::io::duplex(32 * 1024);
@@ -123,17 +180,9 @@ impl Dialer {
     pub async fn dial_to_datagram<'a>(&self, cx: &'a mut Cx) -> Result<BoxedDatagram> {
         match &self {
             Dialer::Chain(chain) => {
-                let mut input = Input::None;
-                for e in &chain.entries {
-                    log_tag!(debug, "DIALER", "calling layer: {}", e.name);
-                    match with_timeout(&e.name, e.timeout, e.layer.call(input, cx)).await? {
-                        Output::Stream(s) => input = Input::Stream(s),
-                        Output::Datagram(s) => input = Input::Datagram(s),
-                        Output::Skip(inp) => input = inp,
-                        _ => bail!("dial chain: layer '{}' must give a single datagram", e.name),
-                    }
-                }
-                input.datagram()
+                let mut lazy = Self::ensure_lazy(Self::lazy_chain(chain, cx));
+                Self::flush_lazy(&mut lazy).await?;
+                Self::thawed_datagram(lazy)
             }
             Dialer::DgramStage { below, stage } => {
                 let (a, b) = DatagramDuplex::new(64);
@@ -154,6 +203,305 @@ impl Dialer {
                 .take()
                 .ok_or_else(|| anyhow!("Once dialer: datagram already taken")),
             _ => bail!("dial_to_datagram called on stream dialer, use dial_to"),
+        }
+    }
+}
+
+pub struct LazyInput {
+    state: LazyState,
+    pending: Vec<u8>,
+    pending_dgrams: VecDeque<Vec<u8>>,
+}
+
+unsafe impl Sync for LazyInput {}
+
+enum LazyState {
+    Idle(Pin<Box<dyn Future<Output = Result<Input>> + Send>>),
+    Busy(Pin<Box<dyn Future<Output = Result<Input>> + Send>>),
+    Up(Input),
+    Dead,
+}
+
+const PENDING_CAP: usize = 64 * 1024;
+
+impl LazyInput {
+    pub fn new(fut: Pin<Box<dyn Future<Output = Result<Input>> + Send>>) -> Self {
+        Self {
+            state: LazyState::Idle(fut),
+            pending: Vec::new(),
+            pending_dgrams: VecDeque::new(),
+        }
+    }
+
+    fn drive(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        loop {
+            match &mut self.state {
+                LazyState::Up(_) => return Poll::Ready(std::result::Result::Ok(())),
+                LazyState::Dead => {
+                    return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+                }
+                LazyState::Idle(_) => {
+                    let old = std::mem::replace(&mut self.state, LazyState::Dead);
+                    let LazyState::Idle(fut) = old else {
+                        unreachable!()
+                    };
+                    self.state = LazyState::Busy(fut);
+                }
+                LazyState::Busy(fut) => match fut.as_mut().poll(cx) {
+                    Poll::Ready(res) => match res {
+                        std::result::Result::Ok(input) => {
+                            self.state = LazyState::Up(input);
+                            return Poll::Ready(std::result::Result::Ok(()));
+                        }
+                        Err(e) => {
+                            self.state = LazyState::Dead;
+                            return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, e)));
+                        }
+                    },
+                    Poll::Pending => return Poll::Pending,
+                },
+            }
+        }
+    }
+
+    fn drain_bytes(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.pending.is_empty() {
+            return Poll::Ready(std::result::Result::Ok(()));
+        }
+        match &mut self.state {
+            LazyState::Up(Input::Stream(s)) => loop {
+                match Pin::new(&mut **s).poll_write(cx, &self.pending) {
+                    Poll::Ready(std::result::Result::Ok(0)) => {
+                        self.state = LazyState::Dead;
+                        return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+                    }
+                    Poll::Ready(std::result::Result::Ok(n)) => {
+                        self.pending.drain(..n);
+                        if self.pending.is_empty() {
+                            return Poll::Ready(std::result::Result::Ok(()));
+                        }
+                    }
+                    Poll::Ready(Err(e)) => {
+                        self.state = LazyState::Dead;
+                        return Poll::Ready(Err(e));
+                    }
+                    Poll::Pending => return Poll::Pending,
+                }
+            },
+            _ => Poll::Ready(Err(io::ErrorKind::InvalidInput.into())),
+        }
+    }
+
+    fn drain_dgrams(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut self.state {
+            LazyState::Up(Input::Datagram(d)) => loop {
+                let Some(front) = self.pending_dgrams.front() else {
+                    return Poll::Ready(std::result::Result::Ok(()));
+                };
+                match Pin::new(&mut **d).poll_send(cx, front) {
+                    Poll::Ready(std::result::Result::Ok(())) => {
+                        self.pending_dgrams.pop_front();
+                    }
+                    Poll::Ready(Err(e)) => {
+                        self.state = LazyState::Dead;
+                        return Poll::Ready(Err(e));
+                    }
+                    Poll::Pending => return Poll::Pending,
+                }
+            },
+            _ => {
+                if self.pending_dgrams.is_empty() {
+                    Poll::Ready(std::result::Result::Ok(()))
+                } else {
+                    Poll::Ready(Err(io::ErrorKind::InvalidInput.into()))
+                }
+            }
+        }
+    }
+
+    fn thaw_drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.drive(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Ready(std::result::Result::Ok(())) => {}
+        }
+        match self.drain_bytes(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Ready(std::result::Result::Ok(())) => {}
+        }
+        match self.drain_dgrams(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Ready(std::result::Result::Ok(())) => Poll::Ready(std::result::Result::Ok(())),
+        }
+    }
+
+    fn pending_dgram_bytes(&self) -> usize {
+        self.pending_dgrams.iter().map(|d| d.len()).sum()
+    }
+
+    fn cancel(&mut self) {
+        self.state = LazyState::Dead;
+    }
+}
+
+impl AsyncWrite for LazyInput {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if matches!(self.state, LazyState::Dead) {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        match &self.state {
+            LazyState::Up(Input::Stream(_)) => {
+                if !self.pending.is_empty() {
+                    match self.drain_bytes(cx) {
+                        Poll::Pending => return Poll::Pending,
+                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                        Poll::Ready(std::result::Result::Ok(())) => {}
+                    }
+                }
+                match &mut self.state {
+                    LazyState::Up(Input::Stream(s)) => Pin::new(&mut **s).poll_write(cx, buf),
+                    _ => Poll::Ready(Err(io::ErrorKind::InvalidInput.into())),
+                }
+            }
+            LazyState::Up(_) => Poll::Ready(Err(io::ErrorKind::InvalidInput.into())),
+            _ => {
+                if self.pending.len() + buf.len() <= PENDING_CAP {
+                    self.pending.extend_from_slice(buf);
+                    return Poll::Ready(std::result::Result::Ok(buf.len()));
+                }
+                match self.thaw_drain(cx) {
+                    Poll::Pending => Poll::Pending,
+                    Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+                    Poll::Ready(std::result::Result::Ok(())) => match &mut self.state {
+                        LazyState::Up(Input::Stream(s)) => Pin::new(&mut **s).poll_write(cx, buf),
+                        _ => Poll::Ready(Err(io::ErrorKind::InvalidInput.into())),
+                    },
+                }
+            }
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if matches!(self.state, LazyState::Dead) {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+
+        match self.thaw_drain(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Ready(std::result::Result::Ok(())) => match &mut self.state {
+                LazyState::Up(Input::Stream(s)) => Pin::new(&mut **s).poll_flush(cx),
+                LazyState::Up(Input::Datagram(_)) => Poll::Ready(std::result::Result::Ok(())),
+                LazyState::Up(Input::None) => Poll::Ready(std::result::Result::Ok(())),
+                _ => Poll::Ready(Err(io::ErrorKind::InvalidInput.into())),
+            },
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if matches!(self.state, LazyState::Dead) {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        if !matches!(self.state, LazyState::Up(_))
+            && self.pending.is_empty()
+            && self.pending_dgrams.is_empty()
+        {
+            self.cancel();
+            return Poll::Ready(std::result::Result::Ok(()));
+        }
+        match self.thaw_drain(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Ready(std::result::Result::Ok(())) => match &mut self.state {
+                LazyState::Up(Input::Stream(s)) => Pin::new(&mut **s).poll_shutdown(cx),
+                LazyState::Up(Input::None) => {
+                    self.state = LazyState::Dead;
+                    Poll::Ready(std::result::Result::Ok(()))
+                }
+                LazyState::Up(Input::Datagram(_)) => {
+                    self.state = LazyState::Dead;
+                    Poll::Ready(std::result::Result::Ok(()))
+                }
+                _ => Poll::Ready(Err(io::ErrorKind::InvalidInput.into())),
+            },
+        }
+    }
+}
+
+impl AsyncRead for LazyInput {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if matches!(self.state, LazyState::Dead) {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        match self.thaw_drain(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Ready(std::result::Result::Ok(())) => match &mut self.state {
+                LazyState::Up(Input::Stream(s)) => Pin::new(&mut **s).poll_read(cx, buf),
+                _ => Poll::Ready(Err(io::ErrorKind::InvalidInput.into())),
+            },
+        }
+    }
+}
+
+impl AsyncDatagramWrite for LazyInput {
+    fn poll_send(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<()>> {
+        if matches!(self.state, LazyState::Dead) {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        match &self.state {
+            LazyState::Up(Input::Datagram(_)) => {
+                match self.drain_dgrams(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Ready(std::result::Result::Ok(())) => {}
+                }
+                match &mut self.state {
+                    LazyState::Up(Input::Datagram(d)) => Pin::new(&mut **d).poll_send(cx, buf),
+                    _ => Poll::Ready(Err(io::ErrorKind::InvalidInput.into())),
+                }
+            }
+            LazyState::Up(_) => Poll::Ready(Err(io::ErrorKind::InvalidInput.into())),
+            _ => {
+                if self.pending_dgram_bytes() + buf.len() <= PENDING_CAP {
+                    self.pending_dgrams.push_back(buf.to_vec());
+                    return Poll::Ready(std::result::Result::Ok(()));
+                }
+                match self.thaw_drain(cx) {
+                    Poll::Pending => Poll::Pending,
+                    Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+                    Poll::Ready(std::result::Result::Ok(())) => match &mut self.state {
+                        LazyState::Up(Input::Datagram(d)) => Pin::new(&mut **d).poll_send(cx, buf),
+                        _ => Poll::Ready(Err(io::ErrorKind::InvalidInput.into())),
+                    },
+                }
+            }
+        }
+    }
+}
+
+impl AsyncDatagramRead for LazyInput {
+    fn poll_recv(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        if matches!(self.state, LazyState::Dead) {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        match self.thaw_drain(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Ready(std::result::Result::Ok(())) => match &mut self.state {
+                LazyState::Up(Input::Datagram(d)) => Pin::new(&mut **d).poll_recv(cx, buf),
+                _ => Poll::Ready(Err(io::ErrorKind::InvalidInput.into())),
+            },
         }
     }
 }

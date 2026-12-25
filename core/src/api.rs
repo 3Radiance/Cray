@@ -1,6 +1,7 @@
 use crate::Engine;
 use crate::config::Chain as ChainConf;
 use crate::cx::{Cx, Key};
+use crate::dial::LazyInput;
 use crate::engine::EngineKind;
 use crate::registry::Registry;
 use anyhow::{Result, anyhow, bail};
@@ -288,12 +289,14 @@ pub enum Input {
     None,
     Stream(BoxedStream),
     Datagram(BoxedDatagram),
+    Lazy(Box<LazyInput>),
 }
 
 impl Input {
     pub fn stream(self) -> Result<BoxedStream> {
         match self {
             Input::Stream(s) => Ok(s),
+            Input::Lazy(f) => Ok(Box::pin(*f)),
             Input::Datagram(_) => bail!("expected stream input, got datagram"),
             Input::None => bail!("expected stream input, got none"),
         }
@@ -302,6 +305,7 @@ impl Input {
         match self {
             Input::Stream(_) => bail!("expected datagram input, got stream"),
             Input::Datagram(s) => Ok(s),
+            Input::Lazy(f) => Ok(Box::pin(*f)),
             Input::None => bail!("expected datagram input, got none"),
         }
     }
