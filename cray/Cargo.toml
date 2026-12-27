@@ -1,5 +1,6 @@
 [package]
 name = "cray"
+publish = false
 version.workspace = true
 edition.workspace = true
 default-run = "cray"
