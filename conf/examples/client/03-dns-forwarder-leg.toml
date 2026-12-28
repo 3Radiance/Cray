@@ -36,8 +36,13 @@ name = "doh"
 tag = "doh"
 
 [[chains.outbound.layers]]
-type = "tcp"
-addr = "8.8.8.8:443"
+type = "http2"
+host = "dns.google"
+path = "/dns-query"
+method = "POST"
+mode = "unary"
+config = "conf/fingerprint/chrome/v153/http2.toml"
+headers = "conf/dns-headers.toml"
 
 [[chains.outbound.layers]]
 type = "tls"
@@ -46,10 +51,5 @@ config = "conf/fingerprint/chrome/v153/tls.toml"
 http2 = "conf/fingerprint/chrome/v153/http2.toml"
 
 [[chains.outbound.layers]]
-type = "http2"
-host = "dns.google"
-path = "/dns-query"
-method = "POST"
-mode = "unary"
-config = "conf/fingerprint/chrome/v153/http2.toml"
-headers = "conf/dns-headers.toml"
+type = "tcp"
+addr = "8.8.8.8:443"

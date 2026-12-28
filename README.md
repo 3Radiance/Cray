@@ -21,15 +21,16 @@
   </a>
 </p>
 
-Cray builds a connection out of independent layers declared in a TOML file: a connection source, any number of transports, and a protocol at the end. Transport and protocol know nothing about each other, so a new protocol works over every transport, and a new transport carries every protocol.
+Cray builds a connection out of independent layers declared in a TOML file. Inbound is listed source-first (listener → handlers); outbound is listed top-down (protocol → transports → socket source). Transport and protocol know nothing about each other, so a new protocol works over every transport, and a new transport carries every protocol.
 
-This is not marketing composability — the "pick from the menu" kind, where you choose a preset burger and take it or leave it. Cray is a kitchen: the layers are ingredients and tools, the config is your recipe. You don't choose a preset, you cook your own chain:
+This is not marketing composability with presets. In Cray the layers are building blocks and the config is your recipe: you don't choose a ready-made bundle, you build your own chain. A chain in config goes `inbound(layers) -> outbound(layers)`; outbound is written top-down:
 
 ```text
-tcp → tls → <any layers> → <your protocol>
-tcp → tls → http2 → <your protocol>
-tcp → tls → xhttp2 → auth → <your protocol>
-udp → <any layers> → <your protocol>
+<your protocol> → <any layers> → tls → tcp
+<your protocol> → http2 → tls → tcp
+<your protocol> → auth → xhttp2 → tls → tcp
+<your protocol> → <any layers> → udp
+uuid → http2 → tls → tcp
 ```
 
 Swap, reorder, insert or remove a layer — including your own. The protocol on top does not care what you put under it.
@@ -80,31 +81,9 @@ type = "tcp"
 addr = "127.0.0.1:10811"
 ```
 
-Each chain has `name`, an optional `tag`, and one or both of `inbound.layers` / `outbound.layers`:
+Outbound is written top-down — the reverse of inbound, matching the lazy-outbound flow: protocol first, socket source last (`uuid → tls → tcp`). The outer layer starts first and pulls the layers below it lazily; the socket is created only when the chain actually thaws. Internally the engine reverses the list back for validation.
 
-- **`main`** is the entrypoint and is always started. The name matches case-insensitively (`main`, `MAIN`, `Main`), it must not carry a `tag`, and it may be a full chain (both sides) or a leg (one side with a protocol suffix) — classified by shape exactly like every other chain.
-- **every other chain must have a `tag`** (lowercased on lookup, duplicates are rejected). Tagged chains sit in a config map and are built on demand by tag (`BuildCx::built()` or the kind-checked `built_leg`/`built_branch`), then invoked by `dispatch`, `router`, or a future layer; all tagged configs are collected before `main` is built, so forward references work. A layer factory can likewise build another layer by name via `BuildCx::built_layer(name, params)` — it inherits the caller's side/chains/registry, and forwarding the built layer's `requires()`/`provides()` outward is the outer layer's job.
-
-A legacy flat config (`{ inbound, outbound }` at the top level, no `[[chains]]`) is still accepted and becomes a single `main` chain.
-
-How a chain is classified depends on its shape (`core/src/engine.rs`):
-
-- **both sides present → a full chain** (`Engine::Full`);
-- **one side, ending in protocol layers → a leg** (`Engine::InLeg` / `Engine::OutLeg`): a driven half-chain. It may contain its own listener/accept loop (`tcp → http2(ACCEPT) → uuid` is a valid inbound leg; the driver accepts streams/datagrams and runs the terminal per connection) *and* a contiguous protocol suffix — one protocol becomes the terminal, the rest run as stages;
-- **one side, no protocol layers → a branch** (`Engine::Branch`): a plain pipeline executed via `Engine::apply`, not a connection driver. Only single-item steps are allowed — every layer gives one `Stream` or one `Datagram` (or `Any`, only immediately before an `Any`-taking bridge), so links inside a branch may be stream→stream, datagram→datagram, stream→datagram or datagram→stream, and the first step may be nothing→stream or nothing→datagram (a source): no protocols/terminals and no listener/accept loops of its own (`Streams`/`Datagrams` givers are rejected at build).
-
-Role follows position, there is no client/server switch. Inbound layers listen and accept, outbound layers dial.
-
-**Chain rules (full chains):**
-- ignoring `INIT` layers, the first layer must be a source/listener (`takes = Nothing`: `tcp`, `unix`, `udp`, `tun`, ...);
-- neighbouring layers must link by port (`feeds`): a single `Stream`/`Datagram` feeds a single-stream/datagram taker, `Streams` → `Stream`, `Datagrams` → `Datagram`, anything → `Any`, `Any` → anything;
-- layers whose `gives = Done` are the protocols: they must form a contiguous suffix of their side. The engine picks one terminal from the suffixes (last inbound protocol, else last outbound one); the rest run as stages above the terminal;
-- a branch must contain **no** protocol layers, and every layer in it must give a single `Stream`/`Datagram` (or `Any` immediately before an `Any`-taking bridge);
-- legs and branches may start from a layer that *takes* a `Stream`/`Datagram`/`Any` instead of a source, because they are driven by somebody else.
-
-**Any ports.** A layer may also declare `takes = Any` and/or `gives = Any` (`Ports::WRAP_ANY`, `SOURCE_ANY`, `ANY_STREAM`, `ANY_DGRAM`, ...). An `Any` taker accepts either a stream or a datagram at runtime (it matches on `Input`) — e.g. a future freedom-style layer that works over TCP and UDP alike — and an `Any` giver may produce either at runtime; an `Any → Any` passthrough preserves whichever world it received. Build-time checking is propagation-based rather than pairwise: `feeds` permits `Any` in both directions, then the world flow tracks the one concrete world fixed by typed ports (`Stream`/`Datagram`; `Streams`/`Datagrams` count as their single world) through each segment — `Any` endpoints leave it unchanged, a typed demand fixes it, contradictions are rejected, and the terminal's `takes` is checked against its segment's world. Legs and branches store the resulting world on the engine; a layer that builds a sub-engine can compare it against `bcx.input` (the previous layer's normalized `gives`, threaded by `build_entries`) and reject mismatches itself. Dial/branch segments still must end on a single typed port unless the next layer takes `Any` (`check_gives_single`), so bridges (`ANY_STREAM` / `ANY_DGRAM`) remain how a dial chain narrows `Any` to a typed port. A terminal may also take `Any` (`TERMINAL_ANY`) and match stream vs datagram at runtime; the stage pipe into it is built for whichever world is actually flowing into the preceding stage.
-
-Layers declare `requires()`/`provides()` over the context `Cx`. Keys are either typed (`key::<T>()`, name = Rust type) or named (`Key::named::<T>("...")` + `put_named`/`get_named`, same type under different names are different keys). Environments are typed by chain kind: a full chain is self-sufficient and checked internally; legs export the requirements they cannot satisfy themselves (`requires`), which the layer that builds them (e.g. `router`) substitutes into its own `requires()`; branches additionally export what they `provide`. The internal DNS is the worked example — see [docs/eng/dns.md](docs/eng/dns.md).
+Chain names, tags, role rules and engine internals are covered in the API guide: [docs/eng/api/writing-layers.md](docs/eng/api/writing-layers.md).
 
 ### Layers
 
@@ -133,7 +112,7 @@ Layers declare `requires()`/`provides()` over the context `Cx`. Keys are either 
 
 > ⚠️ **Where to put `INIT` layers (`dispatch` included).** An `INIT` layer placed at the very top of inbound — before the listener (`tcp`/`unix`/`udp`/`tun`) — runs once at startup. The same layer placed after the source runs once per accepted connection. So if it must fire once (start a tagged chain a single time), put `dispatch` first; in the middle of the chain it would spawn a new copy of the target chain per connection.
 
-Placement matters for `pad`: `tcp → tls → pad` hides padding inside the encryption (recommended). `tcp → pad → tls` also works, but exposes the framing to DPI. `pad` does not authenticate; put the `auth` layer under it (`tcp → tls → auth → pad → protocol`; see [docs/eng/wrappers/auth.md](docs/eng/wrappers/auth.md)).
+Placement matters for `pad`: on outbound, `pad → tls → tcp` hides padding inside the encryption (recommended); `tls → pad → tcp` also works, but exposes the framing to DPI. `pad` does not authenticate; put the `auth` layer under it (`protocol → pad → auth → tls → tcp` on outbound; inbound mirrors this as `tcp → tls → auth → pad → protocol`; see [docs/eng/wrappers/auth.md](docs/eng/wrappers/auth.md)).
 
 `http2`, `xhttp2` and any other multiplexing transport take a socket and expose a virtual stream, so the protocol on top reads and writes a plain byte stream.
 
@@ -157,14 +136,8 @@ type = "http-proxy"
 
 # 2. Outbound: tunnel to the server
 [[chains.outbound.layers]]
-type = "tcp"
-addr = "127.0.0.1:10811"
-
-[[chains.outbound.layers]]
-type = "tls"
-sni = "domain.com"
-config = "./tls.toml"
-http2 = "./http2.toml"   # fingerprint for ALPS, read only when alps = true
+type = "uuid"     # protocol on top
+uuid = "11111111-1111-4111-8111-111111111111"   # placeholder, generate your own
 
 [[chains.outbound.layers]]
 type = "http2"
@@ -176,15 +149,21 @@ config = "./http2.toml"          # fingerprint only
 headers = "./http-headers.toml"  # request headers
 
 [[chains.outbound.layers]]
-type = "uuid"     # protocol at the end
-uuid = "11111111-1111-4111-8111-111111111111"   # placeholder, generate your own
+type = "tls"
+sni = "domain.com"
+config = "./tls.toml"
+http2 = "./http2.toml"   # fingerprint for ALPS, read only when alps = true
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "127.0.0.1:10811"
 ```
 
 What happens:
 
 1. `tcp` in inbound listens on the specified address (every inbound source does this).
 2. `http-proxy` extracts the destination address from the request and passes it to the protocol so it can label packets. This completes the inbound chain. Instead of HTTP CONNECT you could write your own entry layer, such as SOCKS5; its only job would be to extract the destination address.
-3. In outbound, `tcp` creates a socket and connects it to the server, `tls` encrypts it, `http2` wraps it in a virtual stream, and the protocol operates on that stream.
+3. In outbound (listed protocol-first), `uuid` is the top protocol, `http2` wraps the stream into a virtual one, `tls` encrypts it, and `tcp` creates and connects the socket to the server.
 
 ### Server
 
@@ -236,13 +215,8 @@ The same layers act as acceptors here:
 name = "main"
 
 [[chains.outbound.layers]]
-type = "tcp"
-addr = "cdn.example.com:443"
-
-[[chains.outbound.layers]]
-type = "tls"
-sni = "cdn.example.com"
-config = "./tls.toml"
+type = "uuid"
+uuid = "11111111-1111-4111-8111-111111111111"
 
 [[chains.outbound.layers]]
 type = "xhttp2"
@@ -254,8 +228,13 @@ headers = "./xhttp2-headers.toml"   # defines the session-ID and sequence header
 mode = "PacketUp"          # or "StreamUp"
 
 [[chains.outbound.layers]]
-type = "uuid"
-uuid = "11111111-1111-4111-8111-111111111111"
+type = "tls"
+sni = "cdn.example.com"
+config = "./tls.toml"
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "cdn.example.com:443"
 ```
 
 ```toml
@@ -331,19 +310,6 @@ type = "tcp"
 ```
 
 Rules: `main` matches case-insensitively and must not have a `tag`; every other chain must have a unique `tag` (lookup is lowercased). An unknown `tag` in `dispatch` fails the build at startup, not per connection. `dispatch` takes a list: `tags = ["a", "b"]` starts every listed chain.
-
-### Tagged engines, legs, branches and the `router`
-
-A tagged chain is classified by shape at build time (see [Chains and roles](#chains-and-roles)): both sides → `Full`, one side with a protocol suffix → `InLeg`/`OutLeg`, one side without protocols → `Branch`. `Engine::build` applies this automatically (`build_chains` collects all tagged configs into the tag map before building `main`); `Engine::build_leg` / `Engine::build_branch` exist for programmatic use and tests.
-
-The difference matters for how a tagged chain can be driven:
-
-- `Full`, `InLeg`, `OutLeg` run through `Engine::run` (the connection driver) — this is what `dispatch` spawns and what `router` spawns its target with;
-- `Branch` has no driver: it only exposes `Engine::apply(cx, input) -> Input`, a pure pipeline step. `run()` on a branch currently fails with `not supported yet`, and no built-in layer consumes branches via `apply()` yet — that wiring is what a future `split` layer (see [Later](#later)) is expected to add.
-
-Leg vs branch, briefly: a **leg** is a half-chain with a protocol terminal, so it can own the whole connection shape on its side — listeners/acceptors (`tcp`/`unix`/`udp` sources, `http2`/`xhttp2` `ACCEPT` layers) plus transports, wrapping/shaping, and the protocol suffix. A **branch** explicitly forbids protocols (`gives = Done` anywhere fails the build) and forbids anything that gives `Streams`/`Datagrams`, so it cannot listen or accept on its own; what remains is a one-shot pipeline of single-item steps (stream→stream, datagram→datagram, stream→datagram, datagram→stream, optionally starting from nothing→stream/datagram; sourced or fed some input), which is exactly the shape a `split` leg needs.
-
-The `router` itself is still just an explicit handoff by tag (no rule matching): outbound it splices a duplex pair to the spawned target, inbound it forwards the accepted stream (with the parent `Dialer` in `Cx`) to the spawned target and consumes it. Covered by tests in `layers/tests/router.rs`.
 
 ---
 
@@ -442,7 +408,7 @@ Tags (one per layer, plus core tags): `MAIN`, `CHAIN`, `BRANCH`, `DIALER`, `TCP`
 >
 > In Cray, a layer neither knows nor needs to know what sits below it: a protocol runs on top of any transport, and a transport below any protocol. Everything is assembled from independent layers, so a protocol is not bound to a particular transport. `xhttp2` deliberately stays within what HTTP/2 itself provides — path, headers, requests — and nothing beyond that.
 >
-> Compatible layers could technically be made, but there is hardly any point in them: a working chain would degenerate into a single rigid `tcp → tls → uuid` bundle on the Cray side and lose everything Cray exists for — the freedom to swap layers below and above a protocol, to add padding, auth, fragmentation, and other wrappers. There are many reasons, but the main one is the architecture.
+> Compatible layers could technically be made, but there is hardly any point in them: a working chain would degenerate into a single rigid `uuid → tls → tcp` bundle on the Cray side and lose everything Cray exists for — the freedom to swap layers below and above a protocol, to add padding, auth, fragmentation, and other wrappers. There are many reasons, but the main one is the architecture.
 
 - `auth` v1 carries only the tag: no replay protection yet.
 - `xhttp2` `PacketUp`: out-of-order packets go into a bounded per-session reorder buffer (default cap 100 pending packets; past the cap the packet is rejected and the session dropped). The session/pairing tables deliberately have no count limit — the background GC (15 s sweep / 30 s idle) is what bounds them, and that is considered enough. Every write goes out as its own request immediately — write-through by design, no write buffering.
@@ -468,28 +434,28 @@ name = "split-up"
 tag = "split-up"
 
 [[chains.outbound.layers]]
-type = "tcp"
-addr = "up.example.com:443"
-
-[[chains.outbound.layers]]
 type = "tls"
 sni = "up.example.com"
 config = "./tls-up.toml"
 
-# ... shaping, auth, etc. — no protocol inside a branch
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "up.example.com:443"
+
+# ... shaping, auth, etc. go above the transport — no protocol inside a branch
 
 [[chains]]
 name = "split-down"
 tag = "split-down"
 
 [[chains.outbound.layers]]
-type = "tcp"
-addr = "down.example.com:443"
-
-[[chains.outbound.layers]]
 type = "tls"
 sni = "down.example.com"
 config = "./tls-down.toml"
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "down.example.com:443"
 ```
 
 - Connection multiplexing (lowest priority).

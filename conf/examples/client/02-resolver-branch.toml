@@ -1,6 +1,6 @@
 # 02 - Tunnel client with internal DNS for cray's own dials.
-# Inbound: tcp listener + http-proxy. Outbound: tcp -> tls -> http2
-# tunnel -> uuid, the tcp target resolved through the resolver map.
+# Inbound: tcp listener + http-proxy. Outbound: uuid -> http2
+# tunnel -> tls -> tcp, the tcp target resolved through the resolver map.
 # The resolver INIT layer (first inbound layer) spawns the loop that
 # owns the DoH branch below and fills the shared map; no other
 # component talks upstream DNS. The branch dials the 8.8.8.8 IP
@@ -27,17 +27,10 @@ addr = "127.0.0.1:10810"
 [[chains.inbound.layers]]
 type = "http-proxy"
 
-# Outbound: dial the tunnel server by name (resolved via the map).
+# Protocol on top of the virtual stream.
 [[chains.outbound.layers]]
-type = "tcp"
-addr = "domain.com:443"
-
-# TLS to the tunnel endpoint with a browser fingerprint.
-[[chains.outbound.layers]]
-type = "tls"
-sni = "domain.com"
-config = "conf/fingerprint/chrome/v153/tls.toml"
-http2 = "conf/fingerprint/chrome/v153/http2.toml"
+type = "uuid"
+uuid = "11111111-1111-4111-8111-111111111111"
 
 # One streamed http2 request carries the tunnel.
 [[chains.outbound.layers]]
@@ -48,26 +41,22 @@ method = "POST"
 mode = "tunnel"
 config = "conf/fingerprint/chrome/v153/http2.toml"
 
-# Protocol on top of the virtual stream.
+# TLS to the tunnel endpoint with a browser fingerprint.
 [[chains.outbound.layers]]
-type = "uuid"
-uuid = "11111111-1111-4111-8111-111111111111"
+type = "tls"
+sni = "domain.com"
+config = "conf/fingerprint/chrome/v153/tls.toml"
+http2 = "conf/fingerprint/chrome/v153/http2.toml"
+
+# Outbound transport: dial the tunnel server by name (resolved via the map).
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "domain.com:443"
 
 # DoH branch: plain outbound pipeline, no protocols.
 [[chains]]
 name = "doh"
 tag = "doh"
-
-# Dial the DoH server by IP literal (see header).
-[[chains.outbound.layers]]
-type = "tcp"
-addr = "8.8.8.8:443"
-
-[[chains.outbound.layers]]
-type = "tls"
-sni = "dns.google"
-config = "conf/fingerprint/chrome/v153/tls.toml"
-http2 = "conf/fingerprint/chrome/v153/http2.toml"
 
 # Unary DoH: one POST per query, dns-message body.
 [[chains.outbound.layers]]
@@ -78,3 +67,14 @@ method = "POST"
 mode = "unary"
 config = "conf/fingerprint/chrome/v153/http2.toml"
 headers = "conf/dns-headers.toml"
+
+[[chains.outbound.layers]]
+type = "tls"
+sni = "dns.google"
+config = "conf/fingerprint/chrome/v153/tls.toml"
+http2 = "conf/fingerprint/chrome/v153/http2.toml"
+
+# Dial the DoH server by IP literal (see header).
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "8.8.8.8:443"
