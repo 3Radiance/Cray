@@ -148,26 +148,22 @@ impl LazyInputStream {
     }
 
     fn drive(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        loop {
-            match &mut self.state {
-                LazyState::Up(_) => return Poll::Ready(Result::Ok(())),
-                LazyState::Dead => {
-                    return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
-                }
-                LazyState::Pending(fut) => match fut.as_mut().poll(cx) {
-                    Poll::Ready(res) => match res {
-                        Result::Ok(input) => {
-                            self.state = LazyState::Up(input);
-                            return Poll::Ready(Result::Ok(()));
-                        }
-                        Err(e) => {
-                            self.state = LazyState::Dead;
-                            return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, e)));
-                        }
-                    },
-                    Poll::Pending => return Poll::Pending,
+        match &mut self.state {
+            LazyState::Up(_) => Poll::Ready(Result::Ok(())),
+            LazyState::Dead => Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
+            LazyState::Pending(fut) => match fut.as_mut().poll(cx) {
+                Poll::Ready(res) => match res {
+                    Result::Ok(input) => {
+                        self.state = LazyState::Up(input);
+                        Poll::Ready(Result::Ok(()))
+                    }
+                    Err(e) => {
+                        self.state = LazyState::Dead;
+                        Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, e)))
+                    }
                 },
-            }
+                Poll::Pending => Poll::Pending,
+            },
         }
     }
 
@@ -184,26 +180,22 @@ impl LazyInputDgram {
     }
 
     fn drive(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        loop {
-            match &mut self.state {
-                LazyState::Up(_) => return Poll::Ready(Ok(())),
-                LazyState::Dead => {
-                    return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
-                }
-                LazyState::Pending(fut) => match fut.as_mut().poll(cx) {
-                    Poll::Ready(res) => match res {
-                        Ok(input) => {
-                            self.state = LazyState::Up(input);
-                            return Poll::Ready(Ok(()));
-                        }
-                        Err(e) => {
-                            self.cancel();
-                            return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, e)));
-                        }
-                    },
-                    Poll::Pending => return Poll::Pending,
+        match &mut self.state {
+            LazyState::Up(_) => Poll::Ready(Ok(())),
+            LazyState::Dead => Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
+            LazyState::Pending(fut) => match fut.as_mut().poll(cx) {
+                Poll::Ready(res) => match res {
+                    Ok(input) => {
+                        self.state = LazyState::Up(input);
+                        Poll::Ready(Ok(()))
+                    }
+                    Err(e) => {
+                        self.cancel();
+                        Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, e)))
+                    }
                 },
-            }
+                Poll::Pending => Poll::Pending,
+            },
         }
     }
 
