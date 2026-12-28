@@ -223,7 +223,7 @@ two item worlds — streams and datagrams — with the same roles mirrored
 | `Ports::SOURCE_DGRAM` / `LISTENER_DGRAM` | `Nothing` | `Datagram` / `Datagrams` | Datagram source / listener (`udp`) |
 | `Ports::WRAP_DGRAM` / `ACCEPT_DGRAM` / `TERMINAL_DGRAM` | `Datagram` | `Datagram` / `Datagrams` / `Done` | Datagram transform / multiplex / protocol (no built-in layers use these yet) |
 | bridges (`DGRAM_STREAM`, `STREAM_DGRAM`, `DGRAM_STREAMS`, `STREAM_DGRAMS`) | one single item of the other world | one single item (or acceptor) | Cross-world single links — the link validator accepts `Stream -> Datagram` and `Datagram -> Stream` |
-| `*_ANY` (`SOURCE_ANY`, `WRAP_ANY`, `TERMINAL_ANY`, `ANY_STREAM`, `ANY_DGRAM`, ...) | `Any` | `Any` / `Done` | Either world, decided at runtime: an `Any` taker accepts a stream or a datagram (it matches on `Input`), an `Any` giver may produce either, and `Any → Any` passes the world through unchanged. Build checks are propagation-based, not pairwise: `feeds` allows `Any` in both directions, `check_world_flow` tracks the single concrete world fixed by typed ports (`Any` leaves it unchanged; contradictions are rejected), `check_terminal_world` applies it at terminals, and legs/branches store the result as their engine `world`. Dial/branch segments still must hand out a single typed port unless the next layer takes `Any` (`check_gives_single`), so `ANY_STREAM` / `ANY_DGRAM` bridges remain the way to narrow `Any` in a dial chain. `TERMINAL_ANY` is a valid terminal; the stage pipe into it is built for the world actually flowing into the preceding stage |
+| `*_ANY` (`SOURCE_ANY`, `WRAP_ANY`, `TERMINAL_ANY`, `ANY_STREAM`, `ANY_DGRAM`, ...) | `Any` | `Any` / `Done` | Either world, decided at runtime: an `Any` taker accepts a stream or a datagram (it matches on `Input`), an `Any` giver may produce either, and `Any → Any` passes the world through unchanged. Build checks are propagation-based, not pairwise: `feeds` allows `Any` in both directions, `check_world_flow` tracks the single concrete world fixed by typed ports (`Any` leaves it unchanged; contradictions are rejected), `check_terminal_world` applies it at terminals, and legs/branches store the result as their engine `world`. A `Nothing -> Any` source fixes the whole chain to `Any`: any typed `takes`/`gives` above it is a build error. A full-`Any` chain takes its world from a `World` descriptor in `Cx` to type each lazy layer. Dial/branch segments still must hand out a single typed port unless the next layer takes `Any` (`check_gives_single`). `TERMINAL_ANY` is a valid terminal; the stage pipe into it is built for the world actually flowing into the preceding stage |
 
 Real layers:
 
@@ -238,22 +238,30 @@ Real layers:
 Chain classification and rules the engine enforces at startup
 (`core/src/engine.rs`, `core/src/chain.rs`):
 
-- **Full** (both sides): ignoring `INIT` layers, the first layer on each side
-  must take `Nothing`; neighbors must link up (`feeds`: `Stream`/`Datagram`
+- **Full** (both sides): inbound is written source-first, outbound top-down
+  (protocol → transports → source). For port/world/link checks the engine
+  reverses outbound to source-first, so internally both sides are checked
+  from the source: ignoring `INIT` layers, the first layer of the reversed
+  side must take `Nothing`; neighbors must link up (`feeds`: `Stream`/`Datagram`
   feed a single-stream/datagram taker — cross-world single links included —
-  `Streams` → `Stream`, `Datagrams` → `Datagram`, anything → `Any`, `Any` → anything); protocol layers
-  (`gives = Done`) must be contiguous at the end, exactly one becomes the
-  terminal and the rest run as stages above it; every outbound transport
-  layer must give a single `Stream`/`Datagram` so the side can be used for
-  dialing.
-- **Leg** (one side with a protocol suffix): like a full side, but it may
-  also start from a layer that takes a `Stream`/`Datagram`/`Any`, because
-  something else drives it (an inbound leg may own a listener/accept loop —
-  the driver accepts per connection and runs the terminal).
+  `Streams` → `Stream`, `Datagrams` → `Datagram`, anything → `Any`, `Any` → anything);
+  protocol layers (`gives = Done`) are contiguous (a suffix on inbound, a
+  prefix on outbound), exactly one becomes the terminal (last inbound
+  protocol, else first outbound protocol) and the rest run as stages; every
+  outbound transport layer must give a single `Stream`/`Datagram` so the side
+  can be used for dialing. `Cx` `requires()`/`provides()` checks follow the
+  written order: inbound source → handler, outbound protocol → transport
+  (upper keys are available to the layers below).
+- **Leg** (one side with protocol layers — suffix inbound, prefix outbound):
+  like a full side, but it may also start from a layer that takes a
+  `Stream`/`Datagram`/`Any`, because something else drives it (an inbound leg
+  may own a listener/accept loop — the driver accepts per connection and runs
+  the terminal).
 - **Branch** (one side, no protocols): any `gives = Done` fails the build,
   and every layer must give a single `Stream`/`Datagram` (or `Any`
   immediately before an `Any`-taking bridge) — no `Streams`/`Datagrams`
-  givers, hence no listener/accept loop of its own. Links use
+  givers, hence no listener/accept loop of its own. Outbound branches are
+  written top-down too and reversed for link checks. Links use
   `feeds_passthrough` (single-item links only, cross-world and `Any`
   bridges allowed), and the first layer may take `Nothing`, `Stream`,
   `Datagram` or `Any`.
@@ -353,10 +361,11 @@ Two types live in the context out of the box, both defined in
   needs to declare it in `provides()`. `Dialer::dial_to(cx)` is the
   generalized dial: it runs the wrapped outbound chain and returns an
   `Input` — whichever world (`Stream` or `Datagram`) the chain produced.
-  The typed shortcuts `dial_to_stream(cx)` / `dial_to_datagram(cx)` extract
-  the matching world (backing onto `Stage`/`DgramStage`/`Once`/`DgramOnce`
-  dialers); calling the wrong-world dialer is a runtime error, not a silent
-  fallback.
+  Use `input.stream()?` or `input.datagram()?` to extract the expected
+  world; a wrong-world extraction is a runtime error, not a silent fallback.
+- **`World`** — `Stream` or `Datagram` descriptor put into `Cx` by a protocol
+  or terminal; full-`Any` lazy outbound chains read it to type each lazy
+  layer's input/output.
 
 ## DNS layers: who owns what
 
@@ -366,7 +375,7 @@ for layer authors:
 
 - **The `resolver` layer** (INIT, inbound only) initializes the global
   map and modes and spawns the resolver loop — the sole DoH client. It
-  owns one outbound branch (`branch = "..."`, tcp → tls → http2 unary)
+  owns one outbound branch (`branch = "..."`, http2 unary → tls → tcp)
   and fills `DashMap<DNSReq, DNSRes>` in `layers/src/dns/maps.rs`.
 - **The `forwarder` layer** (terminal datagram) only *serves* the map:
   it parses a client query, answers from the slot when present, and on
@@ -395,6 +404,19 @@ for layer authors:
 
 ## Side-Specific Behavior
 
+A config is a TOML file with a list of `[[chains]]`; each chain has `name`, an
+optional `tag`, and one or both of `inbound.layers` / `outbound.layers`.
+**`main`** is the entrypoint and is always started: the name matches
+case-insensitively, `tag` is forbidden, and it may be a full chain or a leg.
+Every other chain must have a unique `tag` (lowercased on lookup). A legacy
+flat config (`{ inbound, outbound }` at top level, no `[[chains]]`) becomes a
+single `main` chain. Role follows position: inbound layers listen and accept,
+outbound layers dial. Tagged chains are classified by shape (full/leg/branch,
+see [Understanding `Ports`](#understanding-ports)); `Full`, `InLeg` and
+`OutLeg` are driven through `Engine::run`, while `Branch` only exposes
+`Engine::apply(cx, input) -> Input` (`run()` on a branch fails, and no built-in
+layer consumes branches via `apply()` yet).
+
 `build()` receives a `BuildCx { side: Side, chains, reg }` — `Side::Inbound` or
 `Side::Outbound`, plus `chains`: the map of tag → `ChainConf` for every tagged
 chain, collected before `main` is built. Resolve on demand at build time:
@@ -403,8 +425,7 @@ chain, collected before `main` is built. Resolve on demand at build time:
 `bcx.built_layer(name, params)` builds another layer by name from the
 registry (it inherits the caller's side/chains/registry; forwarding the
 built layer's `requires()`/`provides()` outward is your job).
-`bcx.input` carries the previous layer's normalized `gives` (threaded
-by `build_entries`, `INIT` layers skipped), and legs/branches expose
+`bcx.input` carries the previous layer's normalized `gives` in canonical source-first order (threaded by `build_entries`, `INIT` layers skipped; outbound is reversed before build, so this is the layer directly below it in the data flow), and legs/branches expose
 their resulting world as the engine's `world` — a layer holding a
 sub-engine compares the two and rejects mismatches at build time.
 Storing `side` in
@@ -445,6 +466,36 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
 ```
 
 (from `layers/src/proxy/http.rs` — real code)
+
+## Lazy outbound
+
+Outbound chains are built lazily (`core/src/lazyconn.rs`). `lazy_chain` wraps
+each layer's `call` into a future stored in a typed holder (`LazyInputStream`
+or `LazyInputDgram`) and nests them: construction alone runs no layer body,
+creates no socket and does no I/O. The first read, write, datagram send/recv
+or flush drives the outermost future; when that layer asks for its input, the
+next layer below is thawed, all the way down to the source socket. The
+outermost layer therefore starts first and the connection/socket is created
+last — which is why configs list outbound top-down (`uuid → tls → tcp`) and
+the engine reverses the list for port/world/link checks.
+
+Each layer gets a concrete typed input: the world for a layer is resolved by
+`at_world` (same flow rules as `check_world_flow`); a full-`Any` chain takes
+its world from the `World` descriptor in `Cx`. There is no pending buffer in
+the holders — any I/O thaws immediately; an empty shutdown/drop before polling
+cancels the lazy future without dialing.
+
+Why lazy: a layer may drop its input or replace it with its own socket/route
+without ever polling the lower chain, so the lower layers never run and no
+socket is created. This is the base for routing/multiplexing layers: a future
+outbound `router` can inspect the target, drop the dial chain and hand the
+stream to another leg, and a future `mux` can reuse an existing connection or
+reroute before the bottom transport dials. Eager construction would connect
+the bottom socket before the upper layer even decides whether it wants it.
+
+`lazy_chain` is also generalized with an optional starting input
+(`lazy_chain(chain, cx, Some(input), label)`), used by outbound branch
+`apply`/`apply_out`.
 
 ## Default timeout and timeouts in the config
 

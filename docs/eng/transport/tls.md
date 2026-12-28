@@ -121,7 +121,7 @@ loading, so the proxy refuses to start.
 
 ## Connection flow
 
-Outbound (`chains.outbound.layers`):
+Outbound (`chains.outbound.layers` is written top-down, protocol → ... → tls → tcp; the transport stack built from the bottom):
 
 ```
 tcp socket ──▶ tls layer ──▶ next layer (http2, protocol, ...)

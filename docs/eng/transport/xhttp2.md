@@ -74,14 +74,8 @@ addr = "127.0.0.1:10810"
 type = "http-proxy"
 
 [[chains.outbound.layers]]
-type = "tcp"
-addr = "domain.com:443"
-
-[[chains.outbound.layers]]
-type = "tls"
-sni = "domain.com"
-config = "conf/fingerprint/chrome/v153/tls.toml"
-http2 = "conf/fingerprint/chrome/v153/http2.toml"
+type = "uuid"
+uuid = "11111111-1111-4111-8111-111111111111"   # placeholder — generate your own
 
 [[chains.outbound.layers]]
 type = "xhttp2"
@@ -93,8 +87,14 @@ headers = "conf/xhttp2-headers.toml"                  # headers + uplink/downlin
 mode = "PacketUp"   # or "StreamUp"
 
 [[chains.outbound.layers]]
-type = "uuid"
-uuid = "11111111-1111-4111-8111-111111111111"   # placeholder — generate your own
+type = "tls"
+sni = "domain.com"
+config = "conf/fingerprint/chrome/v153/tls.toml"
+http2 = "conf/fingerprint/chrome/v153/http2.toml"
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "domain.com:443"
 ```
 
 Server (the matching inbound side; replace the certificate paths with real ones):

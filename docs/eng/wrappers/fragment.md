@@ -30,11 +30,13 @@ stages = [
 
 The position decides what gets cut:
 
-| Chain | Effect |
+Outbound chains are written top-down:
+
+| Outbound chain | Effect |
 |---|---|
-| `tcp → fragment → tls → ...` | cuts TLS output, including the **ClientHello**, across several TCP writes |
-| `tcp → tls → fragment → ...` | cuts plaintext before TLS, so TLS produces smaller records |
-| `tcp → fragment → protocol` | splits the protocol's own bytes, for chains without TLS |
+| `protocol → ... → tls → fragment → tcp` | cuts TLS output, including the **ClientHello**, across several TCP writes |
+| `protocol → ... → fragment → tls → tcp` | cuts plaintext before TLS, so TLS produces smaller records |
+| `protocol → fragment → tcp` | splits the protocol's own bytes, for chains without TLS |
 
 ## Server side: cutting responses
 
@@ -64,5 +66,5 @@ stages = [
 ## Gotchas
 
 - This is a splitting technique only: no fake packets, no TTL tweaks, no segment reordering, no TCP-option games — it does not replace raw-packet tools.
-- Fine cuts plus jitter below (`tcp → jitter → fragment`, or `tcp → fragment → jitter` with jitter on the same range) multiply delays by the piece count: 2000 bytes cut 1-by-1 with 1–10 ms jitter adds ~10 s to the ClientHello alone. Zero the jitter on finely cut ranges (`delay = "0"` for the first `bytes`, jitter only later on large chunks).
+- Fine cuts plus jitter below (`protocol → fragment → jitter → tcp`, or jitter on the same range) multiply delays by the piece count: 2000 bytes cut 1-by-1 with 1–10 ms jitter adds ~10 s to the ClientHello alone. Zero the jitter on finely cut ranges (`delay = "0"` for the first `bytes`, jitter only later on large chunks).
 - Writes already smaller than the sampled size pass through unchanged; a size above your MTU has no visible effect, because the kernel splits large writes anyway.

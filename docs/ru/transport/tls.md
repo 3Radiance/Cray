@@ -100,7 +100,7 @@ timeout = "tls"
 
 ## Процесс установления соединения
 
-Outbound (`chains.outbound.layers`):
+Outbound (`chains.outbound.layers` пишется сверху вниз, protocol → ... → tls → tcp; стек транспорта строится снизу):
 
 ```text
 tcp socket ──▶ tls layer ──▶ next layer (http2, protocol, ...)

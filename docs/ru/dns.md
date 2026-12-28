@@ -17,7 +17,7 @@
 запрос клиента ──▶ forwarder ──мисс──▶ map[req] = NonResolved { wakers }
                     ▲                      │ цикл резолвера подбирает
                     │                      ▼
-                    └── будит ◀── map[req] = Resolved ── DoH-бранч (tcp→tls→http2 unary)
+                    └── будит ◀── map[req] = Resolved ── DoH-бранч (http2 unary→tls→tcp)
 ```
 
 Одинаковые одновременные вопросы схлопываются: все регистрируют вакеры на одной записи `NonResolved`, и один апстримный запрос заполняет слот для всех (single-flight).
@@ -68,22 +68,12 @@ branch = "doh"                 # тег outbound-бранча ниже
 # ]
 ```
 
-Бранч — обычный outbound-конвейер (tcp → tls → http2 unary DoH). Один POST на запрос, ответы читаются по порядку:
+Бранч — обычный outbound-конвейер, записанный сверху вниз (http2 unary → tls → tcp DoH). Один POST на запрос, ответы читаются по порядку:
 
 ```toml
 [[chains]]
 name = "doh"
 tag = "doh"
-
-[[chains.outbound.layers]]
-type = "tcp"
-addr = "8.8.8.8:443"           # IP-литерал намеренно (см. ниже)
-
-[[chains.outbound.layers]]
-type = "tls"
-sni = "dns.google"
-config = "./conf/fingerprint/chrome/v153/tls.toml"
-http2 = "./conf/fingerprint/chrome/v153/http2.toml"
 
 [[chains.outbound.layers]]
 type = "http2"
@@ -93,6 +83,16 @@ method = "POST"
 mode = "unary"
 config = "./conf/fingerprint/chrome/v153/http2.toml"
 headers = "./conf/dns-headers.toml"   # application/dns-message
+
+[[chains.outbound.layers]]
+type = "tls"
+sni = "dns.google"
+config = "./conf/fingerprint/chrome/v153/tls.toml"
+http2 = "./conf/fingerprint/chrome/v153/http2.toml"
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "8.8.8.8:443"           # IP-литерал намеренно (см. ниже)
 ```
 
 > DoH-бранч обязан использовать **IP-литерал**, а не домен: резолв `dns.google` пойдёт через этот же резолвер — самодедлок. SNI/Host при этом несут настоящее имя, сертификат валидируется.
@@ -117,8 +117,13 @@ name = "doh"
 tag = "doh"
 
 [[chains.outbound.layers]]
-type = "tcp"
-addr = "dns.google:443"           
+type = "http2"
+host = "dns.google"
+path = "/dns-query"
+method = "POST"
+mode = "unary"
+config = "./conf/fingerprint/chrome/v153/http2.toml"
+headers = "./conf/dns-headers.toml"   # application/dns-message
 
 [[chains.outbound.layers]]
 type = "tls"
@@ -127,13 +132,8 @@ config = "./conf/fingerprint/chrome/v153/tls.toml"
 http2 = "./conf/fingerprint/chrome/v153/http2.toml"
 
 [[chains.outbound.layers]]
-type = "http2"
-host = "dns.google"
-path = "/dns-query"
-method = "POST"
-mode = "unary"
-config = "./conf/fingerprint/chrome/v153/http2.toml"
-headers = "./conf/dns-headers.toml"   # application/dns-message
+type = "tcp"
+addr = "dns.google:443"           
 ```
 
 
@@ -176,11 +176,13 @@ name = "doh"
 tag = "doh"
 
 [[chains.outbound.layers]]
-type = "tcp"
-addr = "dns.google:443"
-protect = true
-mode = "Create"
-mark = 15
+type = "http2"
+host = "dns.google"
+path = "/dns-query"
+method = "POST"
+mode = "unary"
+config = "./conf/fingerprint/chrome/v153/http2.toml"
+headers = "./conf/dns-headers.toml"
 
 [[chains.outbound.layers]]
 type = "tls"
@@ -189,13 +191,11 @@ config = "./conf/fingerprint/chrome/v153/tls.toml"
 http2 = "./conf/fingerprint/chrome/v153/http2.toml"
 
 [[chains.outbound.layers]]
-type = "http2"
-host = "dns.google"
-path = "/dns-query"
-method = "POST"
-mode = "unary"
-config = "./conf/fingerprint/chrome/v153/http2.toml"
-headers = "./conf/dns-headers.toml"
+type = "tcp"
+addr = "dns.google:443"
+protect = true
+mode = "Create"
+mark = 15
 
 [[chains]]
 name = "dns"

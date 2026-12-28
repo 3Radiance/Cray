@@ -31,7 +31,7 @@ stages = [
 - The delay is applied **per write call**, and the caller waits during it (backpressure); nothing is buffered.
 - Throughput is bounded by `write size / delay`: 16 KiB writes with ~25 ms average delay cap one direction at roughly 640 KiB/s. Keep delays small, or accept the cost on bulk traffic.
 - Randomness is a per-connection `SmallRng`, uniform and not cryptographic. Jitter breaks naive timing correlation; it does not imitate any real application.
-- With `fragment` below it (`tcp → jitter → fragment`), every cut piece gets its own delay — fine cuts (e.g. 1 byte at a time) plus jitter blow up the handshake time. Zero the jitter on finely cut ranges; see [fragment.md](fragment.md).
+- With `fragment` below it (outbound `protocol → fragment → jitter → tcp`), every cut piece gets its own delay — fine cuts (e.g. 1 byte at a time) plus jitter blow up the handshake time. Zero the jitter on finely cut ranges; see [fragment.md](fragment.md).
 
 ## Server side: shaping responses
 

@@ -72,14 +72,8 @@ addr = "127.0.0.1:10810"
 type = "http-proxy"
 
 [[chains.outbound.layers]]
-type = "tcp"
-addr = "domain.com:443"
-
-[[chains.outbound.layers]]
-type = "tls"
-sni = "domain.com"
-config = "conf/fingerprint/chrome/v153/tls.toml"
-http2 = "conf/fingerprint/chrome/v153/http2.toml"
+type = "uuid"
+uuid = "11111111-1111-4111-8111-111111111111"   # заглушка — сгенерируйте свой
 
 [[chains.outbound.layers]]
 type = "xhttp2"
@@ -91,8 +85,14 @@ headers = "conf/xhttp2-headers.toml"                  # заголовки + н�
 mode = "PacketUp"   # или "StreamUp"
 
 [[chains.outbound.layers]]
-type = "uuid"
-uuid = "11111111-1111-4111-8111-111111111111"   # заглушка — сгенерируйте свой
+type = "tls"
+sni = "domain.com"
+config = "conf/fingerprint/chrome/v153/tls.toml"
+http2 = "conf/fingerprint/chrome/v153/http2.toml"
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "domain.com:443"
 ```
 
 Сервер (парная inbound-сторона; замените пути сертификатов на реальные):

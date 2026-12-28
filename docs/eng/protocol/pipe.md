@@ -26,5 +26,5 @@ addr = "127.0.0.1:10811"
 
 ## Notes
 
-- The relay task outlives the entry timeout: setup (`dial_to_stream`) returns fast, the spawned `copy_bidirectional` keeps running after the layer timeout expires.
+- The relay task outlives the entry timeout: setup (`dial_to` + `.stream()`) returns fast, the spawned `copy_bidirectional` keeps running after the layer timeout expires.
 - Typical use: a plain port-forward terminal — fixed outbound `tcp` below, no protocol framing at all.

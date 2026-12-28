@@ -26,9 +26,11 @@ reader.
 
 ## Where to put it
 
-`auth` sits above encryption and below the shapers:
+`auth` sits above encryption and below the shapers. Outbound is written
+top-down, inbound source-first:
 
-    tcp → tls → auth → pad → protocol
+    outbound: protocol → pad → auth → tls → tcp
+    inbound:  tcp → tls → auth → pad → protocol
 
 Crypto is paid once per frame and covers everything above it in the stack:
 `pad` framing and the protocol are inside the authenticated frame. Over TLS the

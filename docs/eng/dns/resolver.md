@@ -1,6 +1,6 @@
 # `resolver` layer
 
-INIT layer that initializes the global DNS map/modes and spawns the resolver loop — the **sole DoH client** in the process. It owns one outbound branch (tcp → tls → http2 unary) and fills the shared `DashMap<DNSReq, DNSRes>` that `forwarder` and other layers read. Full mechanics (modes, map, retries, TTL): see [dns.md](../dns.md).
+INIT layer that initializes the global DNS map/modes and spawns the resolver loop — the **sole DoH client** in the process. It owns one outbound branch (http2 unary → tls → tcp) and fills the shared `DashMap<DNSReq, DNSRes>` that `forwarder` and other layers read. Full mechanics (modes, map, retries, TTL): see [dns.md](../dns.md).
 
 - **Ports:** `INIT` (`Nothing → Nothing`)
 - **Side:** inbound only; building it outbound fails.
@@ -34,4 +34,4 @@ domains = [
 ## Notes
 
 - Modes and the map are process-wide singletons initialized once at this layer's `build()`; layers never initialize them themselves.
-- The outbound branch must be a branch (no protocols inside): tcp → tls → http2 `unary`. See the `doh` chain in `conf/examples/client/02-resolver-branch.toml`.
+- The outbound branch must be a branch (no protocols inside): http2 `unary` → tls → tcp. See the `doh` chain in `conf/examples/client/02-resolver-branch.toml`.

@@ -1,6 +1,6 @@
 # `pad`
 
-Plain stream wrapper: size equalization. Every frame on the wire is `[payload_len:2 | pad_len:2 | payload | pad]`. `pad` is a pure shaper and does **not** authenticate — put `auth` under it (`tcp → tls → auth → pad → protocol`, see [auth.md](auth.md)), otherwise anyone who can reach the port controls the lengths the reader trusts.
+Plain stream wrapper: size equalization. Every frame on the wire is `[payload_len:2 | pad_len:2 | payload | pad]`. `pad` is a pure shaper and does **not** authenticate — put `auth` under it (outbound `protocol → pad → auth → tls → tcp`, see [auth.md](auth.md)), otherwise anyone who can reach the port controls the lengths the reader trusts.
 
 - **Ports:** `WRAP` (`Stream → Stream`)
 - **Side:** both ends must run `pad`; the reader needs no config (`pad_len` is in the header). One side may stay bare with `upto = "0"`.
@@ -65,7 +65,7 @@ The same trick works in the other direction: a client that wants bare requests a
 
 ## Placement
 
-`tcp → tls → pad` hides padding inside the encryption (recommended). `tcp → pad → tls` also works, but exposes the framing to DPI. `jitter` and `fragment` below `pad` count the frames they receive; `pad` stages count arrived payload.
+In outbound config, `pad → tls → tcp` hides padding inside the encryption (recommended). `tls → pad → tcp` also works, but exposes the framing to DPI. `jitter` and `fragment` below `pad` count the frames they receive; `pad` stages count arrived payload.
 
 ## Gotchas
 

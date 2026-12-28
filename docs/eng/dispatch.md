@@ -42,7 +42,7 @@ uuid = "11111111-1111-4111-8111-111111111111"
 type = "tcp"          # no addr: dials the target parsed by uuid
 ```
 
-A leg works too (one side with a protocol suffix, e.g. the DNS trio in `conf/examples/client/03-dns-forwarder-leg.toml`); a branch does not — `run()` has no driver for it.
+A leg works too (one side with protocol layers, e.g. the DNS trio in `conf/examples/client/03-dns-forwarder-leg.toml`); a branch does not — `run()` has no driver for it.
 
 ## Notes
 
