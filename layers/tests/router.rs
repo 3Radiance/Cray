@@ -119,7 +119,7 @@ impl Layer for LegTerm {
                 addr: "example.com".into(),
                 port: 443,
             });
-            let mut w = dialer.dial_to_stream(cx).await?;
+            let mut w = dialer.dial_to(cx).await?.stream()?;
             w.write_all(&buf).await?;
             w.shutdown().await?;
             let mut resp = Vec::new();
@@ -158,7 +158,7 @@ impl Layer for OutTerm {
                 addr: "example.com".into(),
                 port: 443,
             });
-            let mut w = dialer.dial_to_stream(cx).await?;
+            let mut w = dialer.dial_to(cx).await?.stream()?;
             w.write_all(b"ping").await?;
             w.shutdown().await?;
             let mut resp = Vec::new();
@@ -357,7 +357,7 @@ fn inbound_leg_builds_with_head_and_terminal() {
 #[test]
 fn outbound_leg_builds_with_transport_and_terminal() {
     let _g = lock_mu();
-    let eng = Engine::build_leg(&outbound_conf(&["fakedial", "outterm"]), &reg(), bcx);
+    let eng = Engine::build_leg(&outbound_conf(&["outterm", "fakedial"]), &reg(), bcx);
     assert!(eng.is_ok(), "{:?}", eng.err());
 }
 
@@ -404,7 +404,7 @@ async fn outbound_leg_dials_through_own_dialer() {
     let _g = lock_mu_async().await;
     clear_state();
     let eng =
-        Arc::new(Engine::build_leg(&outbound_conf(&["fakedial", "outterm"]), &reg(), bcx).unwrap());
+        Arc::new(Engine::build_leg(&outbound_conf(&["outterm", "fakedial"]), &reg(), bcx).unwrap());
 
     let (a, b) = duplex(128);
     eng.run(Input::Stream(Box::pin(b)), &Cx::default())
@@ -461,7 +461,7 @@ async fn router_outbound_returns_leg_stream() {
         &bcx_for(
             Side::Outbound,
             "leg-out",
-            outbound_conf(&["fakedial", "outterm"]),
+            outbound_conf(&["outterm", "fakedial"]),
         ),
     )
     .unwrap();
@@ -517,18 +517,18 @@ type = "src"
 [[chains.inbound.layers]]
 type = "legterm"
 [[chains.outbound.layers]]
-type = "fakedial"
-[[chains.outbound.layers]]
 type = "router"
 tag = "outcr"
+[[chains.outbound.layers]]
+type = "fakedial"
 
 [[chains]]
 name = "outleg"
 tag = "outcr"
 [[chains.outbound.layers]]
-type = "crdial"
-[[chains.outbound.layers]]
 type = "outterm"
+[[chains.outbound.layers]]
+type = "crdial"
 "#;
     let e = build_main_err(toml);
     assert!(e.contains("router"), "{e}");
@@ -554,18 +554,18 @@ type = "fakecr"
 [[chains.inbound.layers]]
 type = "legterm"
 [[chains.outbound.layers]]
-type = "fakedial"
-[[chains.outbound.layers]]
 type = "router"
 tag = "outcr"
+[[chains.outbound.layers]]
+type = "fakedial"
 
 [[chains]]
 name = "outleg"
 tag = "outcr"
 [[chains.outbound.layers]]
-type = "crdial"
-[[chains.outbound.layers]]
 type = "outterm"
+[[chains.outbound.layers]]
+type = "crdial"
 "#;
     build_main(toml).unwrap();
 }

@@ -237,8 +237,13 @@ async fn start_resolver_live_doh_branch() {
 name = "dns"
 
 [[chains.outbound.layers]]
-type = "tcp"
-addr = "8.8.8.8:443"
+type = "http2"
+host = "dns.google"
+path = "/dns-query"
+method = "POST"
+mode = "unary"
+config = "{}"
+headers = "{}"
 
 [[chains.outbound.layers]]
 type = "tls"
@@ -247,13 +252,8 @@ config = "{}"
 http2 = "{}"
 
 [[chains.outbound.layers]]
-type = "http2"
-host = "dns.google"
-path = "/dns-query"
-method = "POST"
-mode = "unary"
-config = "{}"
-headers = "{}"
+type = "tcp"
+addr = "8.8.8.8:443"
 "#,
         esc(&profile.join("tls.toml")),
         esc(&profile.join("http2.toml")),

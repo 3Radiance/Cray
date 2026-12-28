@@ -178,11 +178,11 @@ type = "silentsrc"
 [[chains.inbound.layers]]
 type = "http-proxy"
 [[chains.outbound.layers]]
-type = "silentdial"
-[[chains.outbound.layers]]
 type = "uuid"
 uuid = "11111111-1111-4111-8111-111111111111"
 timeout = 1
+[[chains.outbound.layers]]
+type = "silentdial"
 "#,
     );
     tokio::spawn(async move {

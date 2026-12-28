@@ -3,7 +3,7 @@ mod handshake;
 use anyhow::{Result, anyhow};
 use cray_core::{
     BoxFuture, BoxedStream, BuildCx, ConnectRequest, Cx, Dialer, Input, Key, Layer, Output, Ports,
-    Side, key, log_tag,
+    Side, World, key, log_tag,
 };
 use serde::Deserialize;
 use std::time::Duration;
@@ -86,7 +86,7 @@ impl Layer for Uuid {
                         .get::<ConnectRequest>()
                         .cloned()
                         .ok_or_else(|| anyhow!("no ConnectRequest in Cx"))?;
-                    let wire = dialer.dial_to_stream(cx).await?;
+                    let wire = dialer.dial_to(cx).await?.stream()?;
 
                     self.client(stream, wire, t).await?;
 
@@ -133,7 +133,8 @@ impl Uuid {
         let req = handshake::server_handshake(&self.uuid, &mut wire).await?;
         log_tag!(info, "UUID", "Parsed upstream target: {:?}", req);
         cx.put(req);
-        let plain = dialer.dial_to_stream(cx).await?;
+        let plain = dialer.dial_to(cx).await?.stream()?;
+        cx.put(World::Stream);
 
         tokio::spawn(async move {
             let mut plain = plain;

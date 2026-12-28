@@ -167,9 +167,10 @@ impl Layer for DialTerm {
                 .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
             // outbound udp has a fixed addr: no target to pass.
             let mut d = dialer
-                .dial_to_datagram(cx)
+                .dial_to(cx)
                 .await
-                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                .datagram()?;
             let mut buf = [0u8; 64];
             for _ in 0..50 {
                 d.send(b"dial-echo")

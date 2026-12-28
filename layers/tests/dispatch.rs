@@ -239,10 +239,10 @@ type = "src"
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
-type = "fakedial"
-[[chains.outbound.layers]]
 type = "dispatch"
 tags = ["bg"]
+[[chains.outbound.layers]]
+type = "fakedial"
 "#;
     let cfg = AppConfig::parse(toml).unwrap();
     // outbound dispatch is rejected by the layer itself (side check),

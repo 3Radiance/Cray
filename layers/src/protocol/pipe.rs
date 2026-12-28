@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use cray_core::log_tag;
-use cray_core::{BoxFuture, BuildCx, Cx, Dialer, Input, Layer, Output, Ports};
+use cray_core::{BoxFuture, BuildCx, Cx, Dialer, Input, Layer, Output, Ports, World};
 
 use crate::submit_layer;
 
@@ -31,7 +31,9 @@ impl Layer for Pipe {
                 .cloned()
                 .ok_or_else(|| anyhow!("Dialer dont have"))?;
             log_tag!(info, "PIPE", "Piping");
-            let stream = dialer.dial_to_stream(cx).await?;
+            let stream = dialer.dial_to(cx).await?;
+            let stream = stream.stream()?;
+            cx.put(World::Stream);
 
             tokio::spawn(async move {
                 let mut client = client;
