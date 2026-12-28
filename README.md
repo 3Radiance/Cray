@@ -97,6 +97,7 @@ Chain names, tags, role rules and engine internals are covered in the API guide:
 | `tls` | Outbound handshake: `sni` and a configurable fingerprint (`config` = TLS profile, `http2` = HTTP/2 fingerprint for ALPS). | Terminates TLS: picks the certificate by SNI (`certs`/`default`) and performs the handshake. |
 | `http2` | `mode = "tunnel"`: opens one streamed request and exposes a **virtual stream**. `mode = "unary"`: one request per write, responses read back in order (request/response protocols like DoH). Configured by two files: fingerprint (`config`) and headers (`headers`, optional). | Accepts HTTP/2 requests and passes each matching one onward as a separate virtual stream; everything else gets a configurable rejection (status, headers, HTML page) from the headers file. |
 | `xhttp2` | Splits a tunnel across upload (`POST`/`PUT`) and download (`GET`) requests and exposes one **virtual stream**. `mode`: `StreamUp` (one streamed `POST`) or `PacketUp` (one `POST` per chunk, ordered by a sequence number). Two files, both required: fingerprint (`config`) and headers/legs (`headers`). | Pairs the requests of a session by the configured session-ID header regardless of arrival order; in `PacketUp` also restores the packet order. |
+| `dgram-bridge` | `STREAM_DGRAM`: wraps an input stream as a `Datagram` endpoint without framing (`send`/`recv` map to stream write/read); used to put stream-based protocols such as unary HTTP/2 DoH behind the datagram-oriented `resolver`. See [docs/eng/bridge/dgram-bridge.md](docs/eng/bridge/dgram-bridge.md). | Same. |
 | `jitter` | Adds a random delay before every write; see [docs/eng/wrappers/jitter.md](docs/eng/wrappers/jitter.md). | Same, on writes of this side. |
 | `fragment` | Cuts every write into smaller pieces; see [docs/eng/wrappers/fragment.md](docs/eng/wrappers/fragment.md). | Same, on writes of this side. |
 | `pad` | Size equalization, a pure shaper (`stages`, no keys; see [docs/eng/wrappers/pad.md](docs/eng/wrappers/pad.md)). | Same. |
@@ -105,10 +106,10 @@ Chain names, tags, role rules and engine internals are covered in the API guide:
 | `pipe` | Terminal protocol (no config): dials through the outbound `Dialer` from `Cx`, spawns a bidirectional copy between the client stream and the dialed stream, and returns `Done` immediately (the relay keeps running in the spawned task). It never reads `ConnectRequest` itself — the target is whatever the outbound chain below it dials, so if those layers need one, someone upstream must put it in `Cx`. Always requires `Dialer`. | Same |
 | `dispatch` | Inbound only (`Ports::INIT`, building it outbound fails): starts the chains with `tags = [...]` in the background via `eng.run(Input::None, ...)` and passes the input through untouched (`Output::Skip`). Targets are built on demand by tag via `BuildCx::built()` (unknown tag = startup error). Note `run()` does not support branch engines yet, so dispatched targets must be full chains or legs. | — |
 | `router` | `Ports::WRAP`, `tag = "..."` (explicit tag only, no rules yet): builds the tagged engine on demand (`built()`, any kind), forwards its `requires()`/`provides()` from its own, spawns it on one end of a fresh duplex pair and returns the other end as the stream. Same caveat: the target is driven with `run()`, so branch targets are not supported yet. | `Ports::WRAP`, `tag = "..."`: hands the accepted stream plus the parent `Dialer` (cloned into the target's `Cx`) to the spawned target engine and returns `Output::Consumed`. |
-| `resolver` | — | INIT layer: initializes the global DNS map/modes and spawns the resolver loop — the sole DoH client, via the outbound branch named by `branch`. See [docs/eng/dns.md](docs/eng/dns.md). |
+| `resolver` | — | INIT layer: initializes the global DNS map/modes and spawns the resolver loop — the sole upstream DNS client. It consumes a `Datagram` endpoint from the outbound branch named by `branch`; for DoH the branch starts with `dgram-bridge` (`dgram-bridge → http2 unary → tls → tcp`). See [docs/eng/dns.md](docs/eng/dns.md). |
 | `forwarder` | — | Terminal datagram layer: answers DNS queries from the resolver map; on a miss it registers the name pending, waits for the resolver loop to fill and wake it (5 s timeout) and answers NXDOMAIN on timeout/`Incorrect`. See [docs/eng/dns.md](docs/eng/dns.md). |
 
-> ⚠️ **Protect + DNS.** Name resolution goes through the internal DNS (`resolver` + `forwarder`, see [docs/eng/dns.md](docs/eng/dns.md)): intercepted queries are answered from the map and only the resolver talks upstream over DoH. The DoH branch itself must dial an **IP literal** (e.g. `8.8.8.8:443`) — resolving its hostname would deadlock through itself. With `resolver_mode = "Chilled"` the system resolver is the fallback; `Strict` disables it.
+> ⚠️ **Protect + DNS.** Name resolution goes through the internal DNS (`resolver` + `forwarder`, see [docs/eng/dns.md](docs/eng/dns.md)): intercepted queries are answered from the map and only the resolver talks upstream over DoH. The DoH branch itself must start with `dgram-bridge` (the resolver consumes a datagram endpoint, not a stream) and dial an **IP literal** (e.g. `8.8.8.8:443`) — resolving its hostname would deadlock through itself. With `resolver_mode = "Chilled"` the system resolver is the fallback; `Strict` disables it.
 
 > ⚠️ **Where to put `INIT` layers (`dispatch` included).** An `INIT` layer placed at the very top of inbound — before the listener (`tcp`/`unix`/`udp`/`tun`) — runs once at startup. The same layer placed after the source runs once per accepted connection. So if it must fire once (start a tagged chain a single time), put `dispatch` first; in the middle of the chain it would spawn a new copy of the target chain per connection.
 
@@ -354,7 +355,7 @@ On the server the `tls` layer takes `alpn` directly; its `config` is ignored inb
 | Path | Purpose |
 |---|---|
 | `core/` | The engine: layer contract (`Layer`), ports (`Stream`/`Datagram` worlds, cross-world bridges, `Any` kinds), `Registry`, chain/engine building and validation (`Full`/`InLeg`/`OutLeg`/`Branch`), the `drive` runner, `Cx` (typed and named keys), bounded maps (`BoundedMap`/`BoundedDashMap`) and datagram listening. Knows no layer names. |
-| `layers/` | All layers, grouped by kind: `transport/` (`tls`, `http2`, `xhttp2`), `proxy/` (`http-proxy`), `protocol/` (`uuid`, `pipe`), `wrappers/` (`jitter`, `fragment`, `pad`, `auth`), plus `tcp`, `unix`, `udp`, `tun`, `dispatch` and `router` at the crate root, `crypto/`, `fingerprint/` builders and `profiles/` loading. A new layer is one file with a `submit_layer!(...)` line — registration is automatic (inventory), there is no central registry to edit. |
+| `layers/` | All layers, grouped by kind: `transport/` (`tls`, `http2`, `xhttp2`), `proxy/` (`http-proxy`), `protocol/` (`uuid`, `pipe`), `wrappers/` (`jitter`, `fragment`, `pad`, `auth`), `bridge/` (`dgram-bridge`), plus `tcp`, `unix`, `udp`, `tun`, `dispatch` and `router` at the crate root, `crypto/`, `fingerprint/` builders and `profiles/` loading. A new layer is one file with a `submit_layer!(...)` line — registration is automatic (inventory), there is no central registry to edit. Layer docs self-register the same way with `submit_docs!(name, lang, include_str!(...))`. |
 | `cray/` | The binary: parses args, registers layers, builds the engine, runs. |
 | `conf/` | Example configs and profiles; `conf/fingerprint/` holds browser presets generated from wreq-util. |
 | `tools/` | `fetch_wreq_profiles.sh` downloads the wreq-util sources, `gen.py` turns them into `conf/fingerprint/`. |
@@ -374,6 +375,14 @@ cd conf          # profile paths such as ./tls.toml are relative to the working 
 ```
 
 The example configs and profiles live in [`conf/`](conf/).
+
+Inspect the CLI:
+
+```bash
+cray --layers              # registered layer names
+cray --docs                # documented layers and their languages
+cray --docs tls --lang ru  # embedded doc for one layer (eng default)
+```
 
 Generate your own UUID with `cargo run -p cray --bin gen_uuid` and put it into the `uuid` field of the `uuid` layer on both sides. The UUIDs in the examples are placeholders, do not use them.
 

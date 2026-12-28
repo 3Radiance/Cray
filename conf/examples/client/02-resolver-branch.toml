@@ -59,6 +59,10 @@ name = "doh"
 tag = "doh"
 
 # Unary DoH: one POST per query, dns-message body.
+# Resolver consumes a datagram endpoint; wrap the stream-based DoH branch.
+[[chains.outbound.layers]]
+type = "dgram-bridge"
+
 [[chains.outbound.layers]]
 type = "http2"
 host = "dns.google"
