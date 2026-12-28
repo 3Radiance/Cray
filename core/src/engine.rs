@@ -9,6 +9,7 @@ use crate::config::{AppConfig, Chain as ChainConf};
 use crate::cx::{Cx, Key};
 use crate::dgram::DatagramDuplex;
 use crate::dial::Dialer;
+use crate::lazyconn::lazy_chain;
 use crate::log_tag;
 use crate::registry::Registry;
 use anyhow::{Ok, Result, anyhow, bail};
@@ -69,26 +70,20 @@ impl Engine {
         if cfg.inbound.is_none() || cfg.outbound.is_none() {
             return Self::build_leg(cfg, reg, &bcx);
         }
-
         let mut head = build_entries(
             &cfg.inbound.as_ref().unwrap().layers,
             &bcx(Side::Inbound),
             reg,
             cfg,
         )?;
-        let mut dial = build_entries(
-            &cfg.outbound.as_ref().unwrap().layers,
-            &bcx(Side::Outbound),
-            reg,
-            cfg,
-        )?;
 
         check_links(&head, "inbound")?;
-        check_links(&dial, "outbound")?;
 
+        let mut outbound = cfg.outbound.clone().unwrap();
+        outbound.layers.reverse(); // before (uuid -> tls -> tcp) after (tcp -> tls -> uuid)
+        let mut dial = build_entries(&outbound.layers, &bcx(Side::Outbound), reg, cfg)?;
         let mut head_protos = split_protocols(&mut head, "inbound")?;
         let mut dial_protos = split_protocols(&mut dial, "outbound")?;
-
         let terminal = {
             if let Some(head_terminal) = find_terminal_and_check(Some(&mut head_protos), None)? {
                 let head_world = check_world_flow(&head, "inbound")?.unwrap_or(Port::Any);
@@ -98,9 +93,6 @@ impl Engine {
                 find_terminal_and_check(None, Some(&mut dial_protos))?
             {
                 let dial_world = check_world_flow(&dial, "outbound")?.unwrap_or(Port::Any);
-                // A dial stage taking the other world is an adapter
-                // (e.g. DgramStage over a stream dialer): the terminal
-                // demand is legitimately converted there.
                 let adapted = dial_protos.iter().any(|s| {
                     let t = s.layer.ports().takes;
                     (t == Port::Datagram && dial_world == Port::Stream)
@@ -116,8 +108,13 @@ impl Engine {
                 ));
             }
         };
-
+        dial.reverse(); // before (tcp -> tls -> uuid) after (uuid -> tls -> tcp)
+        dial_protos.reverse();
         check_requirements(&head, &head_protos, &dial, &dial_protos, &terminal)?;
+        dial_protos.reverse();
+        dial.reverse(); // before (uuid -> tls -> tcp) after  (tcp -> tls -> uuid)
+        check_links(&dial, "outbound")?;
+
         check_inbound_handoff(&head, &head_protos, &terminal)?;
         check_gives_single(&dial, "outbound")?;
         let dialer = make_dialer(dial, dial_protos)?;
@@ -167,18 +164,24 @@ impl Engine {
         }
 
         if let Some(dial_cfg) = &cfg.outbound {
-            let mut dial = build_entries(&dial_cfg.layers, &bcx(Side::Outbound), reg, cfg)?;
+            let mut outbound = dial_cfg.clone();
+            outbound.layers.reverse(); // before (uuid -> tls -> tcp) after (tcp -> tls -> uuid)
+            let mut dial = build_entries(&outbound.layers, &bcx(Side::Outbound), reg, cfg)?;
             let protos = check_terminal(&dial);
             if !protos {
                 return Self::build_branch(cfg, reg, bcx);
             }
-            check_links_leg(&dial, "outbound")?;
             let mut dial_protos = split_protocols(&mut dial, "outbound")?;
             let terminal = find_terminal_and_check(None, Some(&mut dial_protos))?
                 .ok_or_else(|| anyhow!("both inbound and outbound are empty, nothing to build"))?;
-
+            dial.reverse(); // before (tcp -> tls -> uuid) after (uuid -> tls -> tcp)
+            dial_protos.reverse();
             let req =
                 check_requirements_legs(None, None, Some(&dial), Some(&dial_protos), &terminal)?;
+            dial_protos.reverse();
+            dial.reverse(); // before (uuid -> tls -> tcp) after  (tcp -> tls -> uuid)
+
+            check_links_leg(&dial, "outbound")?;
             check_gives_single(&dial, "outbound")?;
             let world = check_world_flow(&dial, "outbound")?.unwrap_or(Port::Any);
             // Same adapter exemption as in the full-chain dial branch.
@@ -239,7 +242,9 @@ impl Engine {
             });
         }
         if let Some(out) = &cfg.outbound {
-            let mut dial = build_entries(&out.layers, &bcx(Side::Outbound), reg, cfg)?;
+            let mut outbound = out.clone();
+            outbound.layers.reverse(); // before (uuid -> tls -> tcp) after (tcp -> tls -> uuid)
+            let mut dial = build_entries(&outbound.layers, &bcx(Side::Outbound), reg, cfg)?;
             let protos = check_terminal(&mut dial);
             if protos {
                 bail!(
@@ -247,8 +252,10 @@ impl Engine {
                     cfg.name
                 )
             }
-            check_links_passthrough(&dial, "outbound")?;
+            dial.reverse(); // before (tcp -> tls -> uuid) after (uuid -> tls -> tcp)
             let (req, prov) = check_requires_branch(&dial);
+            dial.reverse(); // before (uuid -> tls -> tcp) after (tcp -> tls -> uuid)
+            check_links_passthrough(&dial, "outbound")?;
             check_gives_single(&dial, "outbound")?;
             let world = check_world_flow(&dial, "outbound")?;
 
@@ -270,7 +277,9 @@ impl Engine {
         let branch = {
             match self {
                 Engine::InBranch { branch, .. } => branch,
-                Engine::OutBranch { branch, .. } => branch,
+                Engine::OutBranch { branch, .. } => {
+                    return lazy_chain(branch.clone(), cx, Some(input), "BRANCH").await;
+                }
                 _ => bail!("apply is only supported for branch engines"),
             }
         };
@@ -316,23 +325,10 @@ impl Engine {
         }
     }
 
-    pub async fn apply_out(&self, mut cx: &mut Cx, input: Input) -> Result<Input> {
+    pub async fn apply_out(&self, cx: &mut Cx, input: Input) -> Result<Input> {
         match self {
             Engine::OutBranch { branch, .. } => {
-                let mut input = input;
-                for e in &branch.entries {
-                    log_tag!(debug, "BRANCH", "calling layer: {}", e.name);
-                    match with_timeout(&e.name, e.timeout, e.layer.call(input, &mut cx)).await? {
-                        Output::Stream(s) => input = Input::Stream(s),
-                        Output::Datagram(s) => input = Input::Datagram(s),
-                        Output::Skip(inp) => input = inp,
-                        _ => bail!(
-                            "branch chain: layer '{}' must give stream, datagram or skip",
-                            e.name
-                        ),
-                    }
-                }
-                Ok(input)
+                return lazy_chain(branch.clone(), cx, Some(input), "BRANCH").await;
             }
 
             Engine::InBranch { .. } => {
@@ -543,7 +539,6 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
                         Input::Stream(_) => Port::Stream,
                         Input::Datagram(_) => Port::Datagram,
                         Input::None => st.layer.ports().takes,
-                        Input::Lazy(_) => st.layer.ports().takes,
                     },
                     other => other,
                 };

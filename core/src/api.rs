@@ -1,7 +1,6 @@
 use crate::Engine;
 use crate::config::Chain as ChainConf;
 use crate::cx::{Cx, Key};
-use crate::dial::LazyInput;
 use crate::engine::EngineKind;
 use crate::registry::Registry;
 use anyhow::{Result, anyhow, bail};
@@ -39,6 +38,9 @@ pub trait AsyncDatagramRead: Send {
 
 pub trait AsyncDatagramWrite: Send {
     fn poll_send(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<()>>;
+    fn poll_flush(&mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
 }
 
 pub trait AsyncDatagramReadExt: AsyncDatagramRead {
@@ -67,6 +69,16 @@ pub trait AsyncDatagramWriteExt: AsyncDatagramWrite {
             Ok(())
         }
     }
+
+    fn flush<'a>(&'a mut self) -> impl Future<Output = io::Result<()>> + Send + 'a
+    where
+        Self: Unpin,
+    {
+        async move {
+            poll_fn(|cx| Pin::new(&mut *self).poll_flush(cx)).await?;
+            Ok(())
+        }
+    }
 }
 
 impl<T: AsyncDatagramRead + ?Sized> AsyncDatagramReadExt for T {}
@@ -81,6 +93,12 @@ pub type BoxedDatagram = Pin<Box<dyn AsyncDatagram + Send + Sync + 'static>>;
 pub struct ConnectRequest {
     pub addr: String,
     pub port: u16,
+}
+
+#[derive(Debug, Clone)]
+pub enum World {
+    Stream,
+    Datagram,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,14 +307,12 @@ pub enum Input {
     None,
     Stream(BoxedStream),
     Datagram(BoxedDatagram),
-    Lazy(Box<LazyInput>),
 }
 
 impl Input {
     pub fn stream(self) -> Result<BoxedStream> {
         match self {
             Input::Stream(s) => Ok(s),
-            Input::Lazy(f) => Ok(Box::pin(*f)),
             Input::Datagram(_) => bail!("expected stream input, got datagram"),
             Input::None => bail!("expected stream input, got none"),
         }
@@ -305,7 +321,6 @@ impl Input {
         match self {
             Input::Stream(_) => bail!("expected datagram input, got stream"),
             Input::Datagram(s) => Ok(s),
-            Input::Lazy(f) => Ok(Box::pin(*f)),
             Input::None => bail!("expected datagram input, got none"),
         }
     }

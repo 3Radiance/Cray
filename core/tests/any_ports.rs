@@ -103,7 +103,6 @@ impl Layer for AnyWrap {
             match i {
                 Input::Stream(s) => Ok(Output::Stream(s)),
                 Input::Datagram(d) => Ok(Output::Datagram(d)),
-                Input::Lazy(f) => Ok(Output::Skip(Input::Lazy(f))),
                 Input::None => bail!("anywrap: no input"),
             }
         })
@@ -121,7 +120,6 @@ impl Layer for ConvStream {
             match i {
                 Input::Stream(s) => Ok(Output::Stream(s)),
                 Input::Datagram(_) => bail!("convstream: expected stream, got datagram"),
-                Input::Lazy(f) => Ok(Output::Stream(Box::pin(*f))),
                 Input::None => bail!("convstream: no input"),
             }
         })
@@ -139,7 +137,6 @@ impl Layer for ConvDgram {
             match i {
                 Input::Datagram(d) => Ok(Output::Datagram(d)),
                 Input::Stream(_) => bail!("convdgram: expected datagram, got stream"),
-                Input::Lazy(f) => Ok(Output::Datagram(Box::pin(*f))),
                 Input::None => bail!("convdgram: no input"),
             }
         })
@@ -236,12 +233,6 @@ impl Layer for TermAny {
                         .map_err(|e| anyhow::anyhow!("{e:#}"))?;
                     record(rb.filled());
                 }
-                Input::Lazy(f) => {
-                    let mut s = Box::pin(*f);
-                    let mut buf = Vec::new();
-                    s.read_to_end(&mut buf).await?;
-                    record(&buf);
-                }
                 Input::None => bail!("termany: no input"),
             }
             Ok(Output::Done)
@@ -265,7 +256,7 @@ impl Layer for StageStream {
                 .get::<Dialer>()
                 .cloned()
                 .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
-            let mut down = dialer.dial_to_stream(cx).await?;
+            let mut down = dialer.dial_to(cx).await?.stream()?;
             down.write_all(&buf).await?;
             down.write_all(b"|staged").await?;
             down.shutdown().await?;
@@ -294,7 +285,7 @@ impl Layer for StageDgram {
                 .get::<Dialer>()
                 .cloned()
                 .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
-            let mut down = dialer.dial_to_datagram(cx).await?;
+            let mut down = dialer.dial_to(cx).await?.datagram()?;
             down.send(&msg).await?;
             Ok(Output::Done)
         })
@@ -346,7 +337,6 @@ impl Layer for HolderLeg {
             match i {
                 Input::Stream(s) => Ok(Output::Stream(s)),
                 Input::Datagram(d) => Ok(Output::Datagram(d)),
-                Input::Lazy(f) => Ok(Output::Skip(Input::Lazy(f))),
                 Input::None => bail!("holder: no input"),
             }
         })
@@ -500,22 +490,22 @@ fn datagram_source_to_any_wrap_builds_via_converter() {
 }
 
 #[test]
-fn any_source_to_any_wrap_builds_via_converter() {
+fn any_source_to_any_wrap_via_converter_is_rejected() {
     let _g = lock_mu();
-    // An `Any` giver feeding an `Any` taker is fine; the converter after
-    // it narrows back to the typed port the terminal expects.
-    Engine::build_leg(
-        &inbound_leg(&["srcanystream", "anywrap", "convstream", "termstream"]),
-        &reg(),
-        bcx,
-    )
-    .unwrap();
-    Engine::build_leg(
-        &inbound_leg(&["srcanydgram", "anywrap", "convdgram", "termdgram"]),
-        &reg(),
-        bcx,
-    )
-    .unwrap();
+    // An Any source chooses its world at runtime, so the whole chain
+    // above it must stay Any: a converter to a concrete world is a
+    // build error too.
+    for (src, conv, term) in [
+        ("srcanystream", "convstream", "termstream"),
+        ("srcanydgram", "convdgram", "termdgram"),
+    ] {
+        let e = err(Engine::build_leg(
+            &inbound_leg(&[src, "anywrap", conv, term]),
+            &reg(),
+            bcx,
+        ));
+        assert!(e.contains(conv), "{e}");
+    }
 }
 
 // --- build: Any givers must not feed typed takers directly ---------------
@@ -551,7 +541,7 @@ fn outbound_leg_any_giver_without_converter_is_rejected() {
     // In a dial chain the Any layer would be the last giver before the
     // terminal: dial layers must hand out a single typed port.
     let e = err(Engine::build_leg(
-        &outbound_leg(&["srcstream", "anywrap", "termstream"]),
+        &outbound_leg(&["termstream", "anywrap", "srcstream"]),
         &reg(),
         bcx,
     ));
@@ -562,7 +552,7 @@ fn outbound_leg_any_giver_without_converter_is_rejected() {
 fn outbound_leg_any_via_converter_builds() {
     let _g = lock_mu();
     Engine::build_leg(
-        &outbound_leg(&["srcstream", "anywrap", "convstream", "termstream"]),
+        &outbound_leg(&["termstream", "convstream", "anywrap", "srcstream"]),
         &reg(),
         bcx,
     )
@@ -601,10 +591,7 @@ async fn any_wrap_passes_stream_at_runtime() {
     OUT.lock().unwrap().clear();
     let eng = Arc::new(
         Engine::build(
-            &full_chain(
-                &["srcanystream", "anywrap", "convstream", "termstream"],
-                &["dststream"],
-            ),
+            &full_chain(&["srcanystream", "anywrap", "termany"], &["dststream"]),
             &reg(),
             bcx,
         )
@@ -620,10 +607,7 @@ async fn any_wrap_passes_datagram_at_runtime() {
     OUT.lock().unwrap().clear();
     let eng = Arc::new(
         Engine::build(
-            &full_chain(
-                &["srcanydgram", "anywrap", "convdgram", "termdgram"],
-                &["dstdgram"],
-            ),
+            &full_chain(&["srcanydgram", "anywrap", "termany"], &["dstdgram"]),
             &reg(),
             bcx,
         )
@@ -771,16 +755,56 @@ fn stream_into_datagram_bridge_is_rejected() {
 }
 
 #[test]
-fn any_source_to_typed_wrap_builds_without_converter() {
+fn any_source_to_typed_wrap_is_rejected() {
     let _g = lock_mu();
-    // Permissive demand: with no upstream world fixed, the typed
-    // downstream demand is accepted at build time.
-    Engine::build_leg(
+    // An Any source picks stream/datagram at runtime, so a concrete
+    // Stream -> Stream layer above it is a build error.
+    let e = err(Engine::build_leg(
         &inbound_leg(&["srcanystream", "wrapstream", "termstream"]),
         &reg(),
         bcx,
-    )
-    .unwrap();
+    ));
+    assert!(e.contains("wrapstream") && e.contains("Any"), "{e}");
+}
+
+// --- world flow: Nothing -> Any feeding Stream -> Stream ----------------
+
+#[test]
+fn nothing_to_any_source_alone_keeps_any_world() {
+    let _g = lock_mu();
+    for src in ["srcanystream", "srcanydgram"] {
+        let eng = Engine::build_leg(&inbound_leg(&[src, "termany"]), &reg(), bcx).unwrap();
+        assert_eq!(
+            eng.world(),
+            Some(Port::Any),
+            "{src}: Nothing -> Any source without a concrete taker must keep Any world"
+        );
+    }
+}
+
+#[test]
+fn nothing_to_any_then_stream_to_stream_is_rejected() {
+    let _g = lock_mu();
+    // Nothing -> Any picks its world at runtime, so a typed Stream ->
+    // Stream layer above it cannot be accepted statically.
+    for src in ["srcanystream", "srcanydgram"] {
+        let e = err(Engine::build_leg(
+            &inbound_leg(&[src, "wrapstream", "termstream"]),
+            &reg(),
+            bcx,
+        ));
+        assert!(e.contains("wrapstream") && e.contains("Any"), "{src}: {e}");
+    }
+}
+
+#[test]
+fn nothing_to_any_source_through_any_wrap_to_termany_builds() {
+    let _g = lock_mu();
+    for src in ["srcanystream", "srcanydgram"] {
+        let eng =
+            Engine::build_leg(&inbound_leg(&[src, "anywrap", "termany"]), &reg(), bcx).unwrap();
+        assert_eq!(eng.world(), Some(Port::Any));
+    }
 }
 
 #[tokio::test]
@@ -846,7 +870,7 @@ const LEG_STREAM: &str = r#"
 name = "leg1"
 tag = "leg1"
 [[chains.inbound.layers]]
-type = "srcanystream"
+type = "srcstream"
 [[chains.inbound.layers]]
 type = "wrapstream"
 [[chains.inbound.layers]]
@@ -870,7 +894,7 @@ const BRANCH_DGRAM: &str = r#"
 name = "br1"
 tag = "br1"
 [[chains.inbound.layers]]
-type = "srcanystream"
+type = "srcdgram"
 [[chains.inbound.layers]]
 type = "convdgram"
 "#;
@@ -933,7 +957,7 @@ type = "srcanystream"
 type = "holderleg"
 tag = "leg1"
 [[chains.inbound.layers]]
-type = "termstream"
+type = "termany"
 {LEG_STREAM}"#
     );
     build_outer(&toml).unwrap();
@@ -1000,14 +1024,15 @@ type = "termdgram"
     build_outer(&toml).unwrap();
 }
 
-#[tokio::test]
-async fn any_source_datagram_into_typed_stream_terminal_fails_at_runtime() {
+#[test]
+fn any_source_datagram_into_typed_stream_terminal_is_rejected() {
     let _g = lock_mu();
-    OUT.lock().unwrap().clear();
-    // Builds under permissive demand semantics; the Any producer
-    // breaking the downstream demand surfaces only at runtime.
-    let eng = Arc::new(
-        Engine::build_leg(&inbound_leg(&["srcanydgram", "termstream"]), &reg(), bcx).unwrap(),
-    );
-    assert!(eng.run(Input::None, &Cx::default()).await.is_err());
+    // Any source + typed terminal is a build error: the whole chain
+    // above an Any source must stay Any.
+    let e = err(Engine::build_leg(
+        &inbound_leg(&["srcanydgram", "termstream"]),
+        &reg(),
+        bcx,
+    ));
+    assert!(e.contains("termstream") && e.contains("Any"), "{e}");
 }

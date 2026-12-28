@@ -91,7 +91,7 @@ impl Layer for Term {
                 addr: "example.com".into(),
                 port: 443,
             });
-            let mut out = dialer.dial_to_stream(cx).await?;
+            let mut out = dialer.dial_to(cx).await?.stream()?;
             out.read_to_end(&mut buf).await?;
 
             OUT.lock().unwrap().extend_from_slice(&buf);

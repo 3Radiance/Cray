@@ -4,6 +4,7 @@ use crate::cx::{Key, key};
 use crate::dial::Dialer;
 use crate::registry::Registry;
 use anyhow::{Result, anyhow, bail, ensure};
+use std::sync::Arc;
 use std::{collections::HashSet, time::Duration};
 
 pub struct Entry {
@@ -93,10 +94,15 @@ pub fn world(p: Port) -> Option<Port> {
     }
 }
 
-pub(crate) fn check_world_flow(entries: &[Entry], label: &str) -> Result<Option<Port>> {
+fn resolve_worlds(entries: &[Entry], label: &str) -> Result<(Vec<Option<Port>>, Option<Port>)> {
     let mut known: Option<Port> = None;
-    for e in entries.iter().filter(|e| e.layer.ports() != Ports::INIT) {
+    let mut worlds: Vec<Option<Port>> = vec![None; entries.len()];
+    for (i, e) in entries.iter().enumerate() {
         let ports = e.layer.ports();
+        if ports == Ports::INIT {
+            worlds[i] = known.filter(|w| *w != Port::Any);
+            continue;
+        }
         if let Some(w) = world(ports.takes)
             && let Some(k) = known
             && k != w
@@ -126,14 +132,35 @@ pub(crate) fn check_world_flow(entries: &[Entry], label: &str) -> Result<Option<
         }
         if let Some(w) = world(ports.gives) {
             known = Some(w);
+            worlds[i] = Some(w);
+        } else if ports.gives == Port::Any {
+            if ports.takes == Port::Nothing {
+                known = Some(Port::Any);
+                worlds[i] = None;
+            } else {
+                worlds[i] = known.filter(|w| *w != Port::Any);
+            }
         }
     }
-    Ok(known)
+
+    Ok((worlds, known))
+}
+
+pub(crate) fn check_world_flow(entries: &[Entry], label: &str) -> Result<Option<Port>> {
+    Ok(resolve_worlds(entries, label)?.1)
+}
+
+pub(crate) fn at_world(chain: Arc<Chain>, idx: usize) -> Result<Option<Port>> {
+    ensure!(
+        idx < chain.entries.len(),
+        "chain has no layer at index {idx}"
+    );
+    Ok(resolve_worlds(&chain.entries, "dial")?.0[idx])
 }
 
 pub(crate) fn check_terminal_world(terminal: &Entry, world: &Port) -> Result<()> {
     let takes = terminal.layer.ports().takes;
-    if takes != Port::Any && *world != Port::Any && takes != *world {
+    if takes != Port::Any && takes != *world {
         bail!(
             "terminal layer '{}' expects {:?} world, but chain world is {:?}",
             terminal.name,
@@ -358,30 +385,21 @@ pub(crate) fn find_terminal_and_check(
     head_protos: Option<&mut Vec<Entry>>,
     dial_protos: Option<&mut Vec<Entry>>,
 ) -> Result<Option<Entry>> {
-    let terminal: Option<Entry> = match (head_protos, dial_protos) {
-        (Some(h), Some(d)) => {
-            let terminal = match (h.pop(), d.is_empty()) {
-                (Some(t), _) => Some(t),
-                (None, false) => {
-                    let terminal = if let Some(t) = d.pop() { Some(t) } else { None };
-                    terminal
-                }
-                (None, true) => None,
-            };
-            terminal
+    let terminal: Option<Entry> = if let Some(head) = head_protos {
+        let h = head.pop();
+        if h.is_none() {
+            if let Some(dial) = dial_protos {
+                dial.pop()
+            } else {
+                None
+            }
+        } else {
+            h
         }
-
-        (Some(h), None) => {
-            let terminal = if let Some(t) = h.pop() { Some(t) } else { None };
-            terminal
-        }
-
-        (None, Some(d)) => {
-            let terminal = if let Some(t) = d.pop() { Some(t) } else { None };
-            terminal
-        }
-
-        (None, None) => None,
+    } else if let Some(dial) = dial_protos {
+        dial.pop()
+    } else {
+        None
     };
 
     if let Some(terminal) = &terminal {

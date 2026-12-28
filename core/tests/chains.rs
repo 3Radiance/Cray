@@ -110,9 +110,9 @@ type = "src"
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
-type = "fakedial"
-[[chains.outbound.layers]]
 type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
 "#
     )
 }
@@ -182,9 +182,9 @@ type = "tagprobe"
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
-type = "fakedial"
-[[chains.outbound.layers]]
 type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
 
 [[chains]]
 name = "bg"
@@ -194,9 +194,9 @@ type = "src"
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
-type = "fakedial"
-[[chains.outbound.layers]]
 type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
 "#;
     let cfg = AppConfig::parse(toml).unwrap();
     build_chains(&cfg, &reg()).unwrap();
@@ -284,9 +284,9 @@ type = "tagprobe"
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
-type = "fakedial"
-[[chains.outbound.layers]]
 type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
 
 [[chains]]
 name = "bg"
@@ -296,9 +296,9 @@ type = "src"
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
-type = "fakedial"
-[[chains.outbound.layers]]
 type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
 "#;
     let cfg = AppConfig::parse(with_tag).unwrap();
     build_chains(&cfg, &reg()).unwrap();

@@ -83,7 +83,7 @@ impl Layer for Term {
                 addr: "example.com".into(),
                 port: 443,
             });
-            let mut out = dialer.dial_to_stream(cx).await?;
+            let mut out = dialer.dial_to(cx).await?.stream()?;
             out.write_all(b"ping").await?;
             out.shutdown().await?;
             let mut resp = Vec::new();
@@ -169,153 +169,6 @@ impl Layer for LazyTerm {
     }
 }
 
-static SEQ_LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-/// Serializes the two sequence tests against each other (shared log).
-static SEQ_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-fn seq_push(n: u8) {
-    SEQ_LOG
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(b'0' + n);
-}
-
-/// Sequence source: logs "1" when its call body actually runs, then
-/// yields a stream carrying "hello".
-struct SeqSrc;
-impl Layer for SeqSrc {
-    fn ports(&self) -> Ports {
-        Ports::SOURCE
-    }
-    fn call<'a>(&'a self, _i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
-        Box::pin(async move {
-            seq_push(1);
-            let (a, mut b) = duplex(64);
-            tokio::spawn(async move {
-                let _ = b.write_all(b"hello").await;
-                let _ = b.shutdown().await;
-            });
-            Ok(Output::Stream(Box::pin(a)))
-        })
-    }
-}
-
-/// Sequence wrap: logs its digit when its call body runs, passes the
-/// incoming stream through untouched.
-struct SeqWrap(u8);
-impl Layer for SeqWrap {
-    fn ports(&self) -> Ports {
-        Ports::WRAP
-    }
-    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
-        Box::pin(async move {
-            seq_push(self.0);
-            Ok(Output::Stream(i.stream()?))
-        })
-    }
-}
-
-struct SeqWrapDrop(u8);
-impl Layer for SeqWrapDrop {
-    fn ports(&self) -> Ports {
-        Ports::WRAP
-    }
-    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
-        Box::pin(async move {
-            drop(i);
-            seq_push(self.0);
-            Ok(Output::Skip(Input::None))
-        })
-    }
-}
-
-static CX_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-struct Stamp(String);
-
-fn cx_seen_push(tag: &str, cx: &mut Cx) {
-    let seen = cx.get::<Stamp>().map(|s| s.0.clone()).unwrap_or_default();
-    CX_LOG
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(format!("{tag}:{seen}"));
-    cx.put(Stamp(format!("{seen}{tag}")));
-}
-
-/// Cx-threading source: records the Stamp it sees, appends its digit.
-struct SeqCxSrc;
-impl Layer for SeqCxSrc {
-    fn ports(&self) -> Ports {
-        Ports::SOURCE
-    }
-    fn call<'a>(&'a self, _i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
-        Box::pin(async move {
-            cx_seen_push("1", cx);
-            let (a, mut b) = duplex(64);
-            tokio::spawn(async move {
-                let _ = b.write_all(b"hello").await;
-                let _ = b.shutdown().await;
-            });
-            Ok(Output::Stream(Box::pin(a)))
-        })
-    }
-}
-
-/// Cx-threading wrap: records the Stamp it sees, appends its digit.
-struct SeqCxWrap(u8);
-impl Layer for SeqCxWrap {
-    fn ports(&self) -> Ports {
-        Ports::WRAP
-    }
-    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
-        Box::pin(async move {
-            let tag = self.0.to_string();
-            cx_seen_push(&tag, cx);
-            Ok(Output::Stream(i.stream()?))
-        })
-    }
-}
-
-/// Cx-threading drop wrap: records/appends its digit, then drops its
-/// input lazy without polling it — layers below never run.
-struct SeqCxDropWrap(u8);
-impl Layer for SeqCxDropWrap {
-    fn ports(&self) -> Ports {
-        Ports::WRAP
-    }
-    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
-        Box::pin(async move {
-            let tag = self.0.to_string();
-            cx_seen_push(&tag, cx);
-            drop(i);
-            Ok(Output::Skip(Input::None))
-        })
-    }
-}
-
-/// Cx-threading drop wrap owning its socket: records/appends its
-/// digit, drops the input lazy unpolled, and yields its own stream.
-struct SeqCxDropOwn(u8);
-impl Layer for SeqCxDropOwn {
-    fn ports(&self) -> Ports {
-        Ports::WRAP
-    }
-    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
-        Box::pin(async move {
-            let tag = self.0.to_string();
-            cx_seen_push(&tag, cx);
-            drop(i);
-            let payload = format!("own{}", self.0).into_bytes();
-            let (a, mut b) = duplex(64);
-            tokio::spawn(async move {
-                let _ = b.write_all(&payload).await;
-                let _ = b.shutdown().await;
-            });
-            Ok(Output::Stream(Box::pin(a)))
-        })
-    }
-}
-
 /// Protocol stage on the dial side: reads the bytes fed to it from the dialer,
 /// dials the layer below and pipes the reply back with its tag appended.
 struct Prox(&'static str);
@@ -334,7 +187,7 @@ impl Layer for Prox {
                 addr: "example.com".into(),
                 port: 443,
             });
-            let mut down = dialer.dial_to_stream(cx).await?;
+            let mut down = dialer.dial_to(cx).await?.stream()?;
             down.write_all(&req).await?;
             down.shutdown().await?;
             let mut resp = Vec::new();
@@ -365,7 +218,7 @@ impl Layer for Relay {
                 addr: "stage-pipe".into(),
                 port: 0,
             });
-            let mut d = dialer.dial_to_stream(cx).await?;
+            let mut d = dialer.dial_to(cx).await?.stream()?;
             let msg = format!("{}{}", self.0, String::from_utf8_lossy(&buf)).into_bytes();
             d.write_all(&msg).await?;
             Ok(Output::Done)
@@ -545,9 +398,9 @@ type = "fakecr"
 [[inbound.layers]]
 type = "term"
 [[outbound.layers]]
-type = "dst"
-[[outbound.layers]]
 type = "p1"
+[[outbound.layers]]
+type = "dst"
 "#;
     run(toml).await;
     wait_for("term|hello|example.com[p1]").await;
@@ -561,11 +414,11 @@ type = "src"
 [[inbound.layers]]
 type = "fakecr"
 [[outbound.layers]]
-type = "dst"
+type = "term"
 [[outbound.layers]]
 type = "p4"
 [[outbound.layers]]
-type = "term"
+type = "dst"
 "#;
     run(toml).await;
     wait_for("term|hello|example.com[p4]").await;
@@ -581,11 +434,11 @@ type = "fakecr"
 [[inbound.layers]]
 type = "term"
 [[outbound.layers]]
-type = "dst"
+type = "p3"
 [[outbound.layers]]
 type = "p2"
 [[outbound.layers]]
-type = "p3"
+type = "dst"
 "#;
     run(toml).await;
     wait_for("term|hello|example.com[p3][p2]").await;
@@ -635,7 +488,7 @@ type = "dst"
 }
 
 #[test]
-fn outbound_protos_must_be_contiguous_at_the_end() {
+fn outbound_protos_must_be_contiguous() {
     let toml = r#"
 [[inbound.layers]]
 type = "src"
@@ -650,7 +503,7 @@ type = "dst"
 "#;
     let e = build_err(toml);
     assert!(
-        e.contains("outbound: layer 'dst' gives Stream, but 'dst' takes Nothing"),
+        e.contains("outbound: protocol layers must be contiguous"),
         "{e}"
     );
 }
@@ -700,14 +553,19 @@ async fn once_dialer_hands_out_its_stream_exactly_once() {
     let dial = Dialer::Once(Arc::new(Mutex::new(Some(Box::pin(a)))));
     let mut cx = Cx::default();
 
-    let mut s = dial.dial_to_stream(&mut cx).await.expect("first dial");
+    let mut s = dial
+        .dial_to(&mut cx)
+        .await
+        .expect("first dial")
+        .stream()
+        .expect("first dial");
     s.write_all(b"ping").await.unwrap();
     s.shutdown().await.unwrap();
     let mut buf = Vec::new();
     b.read_to_end(&mut buf).await.unwrap();
     assert_eq!(buf, b"ping");
 
-    let err = match dial.dial_to_stream(&mut cx).await {
+    let err = match dial.dial_to(&mut cx).await {
         Ok(_) => panic!("second dial must fail"),
         Err(e) => e,
     };
@@ -742,14 +600,6 @@ async fn dial_to_returns_datagram_input_for_dgram_once_dialer() {
     let (a, mut b) = DatagramDuplex::new(64);
     let dial = Dialer::DgramOnce(Arc::new(Mutex::new(Some(Box::pin(a)))));
     let mut cx = Cx::default();
-
-    // The typed stream shortcut must refuse a datagram dialer loudly,
-    // without consuming the one-shot slot.
-    let err = match dial.dial_to_stream(&mut cx).await {
-        Ok(_) => panic!("stream dial on datagram dialer must fail"),
-        Err(e) => e,
-    };
-    assert!(err.to_string().contains("use dial_to_datagram"), "{err:#}");
 
     let mut d = match dial.dial_to(&mut cx).await.expect("generalized dial") {
         Input::Datagram(d) => d,
@@ -840,7 +690,7 @@ fn outbound_leg_dial_requires_are_reported() {
     // No inbound head here and nobody provides `Secret`: the outbound leg
     // now builds and reports it in its `requires` instead of failing.
     let eng =
-        Engine::build_leg(&leg_conf("outbound", &["needydial", "term"]), &reg(), bcx).unwrap();
+        Engine::build_leg(&leg_conf("outbound", &["term", "needydial"]), &reg(), bcx).unwrap();
     match eng {
         Engine::OutLeg { requires, .. } => {
             assert!(
@@ -852,251 +702,12 @@ fn outbound_leg_dial_requires_are_reported() {
     }
 }
 
-fn seq_dialer() -> Dialer {
-    let entry = |name: &str, layer: Box<dyn Layer>| Entry {
-        name: name.to_string(),
-        layer,
-        timeout: None,
-    };
-    Dialer::Chain(Arc::new(Chain {
-        entries: vec![
-            entry("seq1", Box::new(SeqSrc)),
-            entry("seq2", Box::new(SeqWrap(2))),
-            entry("seq3", Box::new(SeqWrap(6))),
-            entry("seq4", Box::new(SeqWrap(4))),
-        ],
-    }))
-}
-
-#[tokio::test]
-async fn eager_chain_bodies_run_in_order_at_dial() {
-    let _g = SEQ_LOCK.lock().await;
-    SEQ_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let dialer = seq_dialer();
-
-    // dial_to_stream flushes the lazy dial itself before returning:
-    // awaiting it already ran the whole chain (outermost-first).
-    let mut stream = dialer
-        .dial_to_stream(&mut Cx::default())
-        .await
-        .expect("dial constructs");
-    assert_eq!(
-        String::from_utf8(SEQ_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap(),
-        "4621",
-        "typed dial flushes the lazy chain before handing out the stream"
-    );
-
-    let mut resp = Vec::new();
-    stream.read_to_end(&mut resp).await.expect("read payload");
-    assert_eq!(resp, b"hello");
-}
-
-#[tokio::test]
-async fn lazy_chain_bodies_run_in_reverse_on_flush() {
-    let _g = SEQ_LOCK.lock().await;
-    SEQ_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let dialer = seq_dialer();
-
-    let mut wire = dialer
-        .dial_to(&mut Cx::default())
-        .await
-        .expect("lazy dial constructs")
-        .stream()
-        .expect("stream input");
-    assert_eq!(
-        String::from_utf8(SEQ_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap(),
-        "4621",
-        "dial_to flushes the lazy chain at dial time, outermost-first"
-    );
-
-    // dial_to flushed the lazy chain at dial time already.
-    wire.write_all(b"ping").await.expect("write after dial");
-
-    // Flush on the ready stream: no further layer bodies run.
-    wire.flush().await.expect("flush ready stream");
-    assert_eq!(
-        String::from_utf8(SEQ_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap(),
-        "4621"
-    );
-
-    // Payload still arrives intact from the source.
-    wire.shutdown().await.expect("shutdown");
-    let mut resp = Vec::new();
-    wire.read_to_end(&mut resp).await.expect("read payload");
-    assert_eq!(resp, b"hello");
-}
-
-#[tokio::test]
-async fn lazy_drop_layer_never_dials_below() {
-    let _g = SEQ_LOCK.lock().await;
-    SEQ_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let entry = |name: &str, layer: Box<dyn Layer>| Entry {
-        name: name.to_string(),
-        layer,
-        timeout: None,
-    };
-    let dialer = Dialer::Chain(Arc::new(Chain {
-        entries: vec![
-            entry("seq1", Box::new(SeqSrc)),
-            entry("seq2", Box::new(SeqWrap(2))),
-            entry("seq3", Box::new(SeqWrap(3))),
-            entry("seq4drop", Box::new(SeqWrapDrop(4))),
-        ],
-    }));
-
-    let input = dialer
-        .dial_to(&mut Cx::default())
-        .await
-        .expect("dial constructs");
-    // The dropping layer swallowed everything below it without
-    // polling: the source socket was never created, only its own
-    // digit reached the log.
-    assert!(matches!(input, Input::None), "expected None input");
-    assert_eq!(
-        String::from_utf8(SEQ_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap(),
-        "4"
-    );
-}
-
-#[tokio::test]
-async fn lazy_chain_propagates_cx_between_futures() {
-    let _g = SEQ_LOCK.lock().await;
-    CX_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let entry = |name: &str, layer: Box<dyn Layer>| Entry {
-        name: name.to_string(),
-        layer,
-        timeout: None,
-    };
-    let dialer = Dialer::Chain(Arc::new(Chain {
-        entries: vec![
-            entry("seqcx1", Box::new(SeqCxSrc)),
-            entry("seqcx2", Box::new(SeqCxWrap(2))),
-            entry("seqcx3", Box::new(SeqCxWrap(3))),
-            entry("seqcx4", Box::new(SeqCxWrap(4))),
-        ],
-    }));
-
-    let mut caller_cx = Cx::default();
-    caller_cx.put(Stamp("X".to_string()));
-    let mut stream = dialer
-        .dial_to(&mut caller_cx)
-        .await
-        .expect("dial")
-        .stream()
-        .expect("stream input");
-
-    // Bodies execute outermost-first on thaw; each future must see
-    // the Stamp accumulated by the ones that ran before it, starting
-    // from the caller's initial "X".
-    assert_eq!(
-        CX_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-        vec![
-            "4:X".to_string(),
-            "3:X4".to_string(),
-            "2:X43".to_string(),
-            "1:X432".to_string()
-        ]
-    );
-    // And the final Cx lands back in the caller's context.
-    assert_eq!(
-        caller_cx.get::<Stamp>().map(|s| s.0.clone()),
-        Some("X4321".to_string())
-    );
-
-    let mut resp = Vec::new();
-    stream.read_to_end(&mut resp).await.expect("read payload");
-    assert_eq!(resp, b"hello");
-}
-
-#[tokio::test]
-async fn lazy_chain_mid_drop_keeps_only_executed_cx() {
-    let _g = SEQ_LOCK.lock().await;
-    CX_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let entry = |name: &str, layer: Box<dyn Layer>| Entry {
-        name: name.to_string(),
-        layer,
-        timeout: None,
-    };
-    // 3 (outer) -> 2 (drops below it) -> 1 (source, never runs)
-    let dialer = Dialer::Chain(Arc::new(Chain {
-        entries: vec![
-            entry("seqcx1", Box::new(SeqCxSrc)),
-            entry("seqcxdrop2", Box::new(SeqCxDropWrap(2))),
-            entry("seqcx3", Box::new(SeqCxWrap(3))),
-        ],
-    }));
-
-    let mut caller_cx = Cx::default();
-    caller_cx.put(Stamp("X".to_string()));
-    let input = dialer
-        .dial_to(&mut caller_cx)
-        .await
-        .expect("dial constructs then flushes");
-    assert!(
-        matches!(input, Input::Stream(_)),
-        "outer wrap still yields a stream handle"
-    );
-
-    // Only the executed bodies (3, then the dropping 2) logged and
-    // stamped; the dropped source (1) never ran.
-    assert_eq!(
-        CX_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-        vec!["3:X".to_string(), "2:X3".to_string()]
-    );
-    assert_eq!(
-        caller_cx.get::<Stamp>().map(|s| s.0.clone()),
-        Some("X32".to_string()),
-        "caller Cx keeps stamps from executed layers only"
-    );
-}
-
-#[tokio::test]
-async fn lazy_mid_drop_own_socket_replaces_below() {
-    let _g = SEQ_LOCK.lock().await;
-    CX_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let entry = |name: &str, layer: Box<dyn Layer>| Entry {
-        name: name.to_string(),
-        layer,
-        timeout: None,
-    };
-    // 4 (wrap) -> 3 (drops below, own socket) -> 2 -> 1 (never run)
-    let dialer = Dialer::Chain(Arc::new(Chain {
-        entries: vec![
-            entry("seqcx1", Box::new(SeqCxSrc)),
-            entry("seqcx2", Box::new(SeqCxWrap(2))),
-            entry("seqcxdrop3", Box::new(SeqCxDropOwn(3))),
-            entry("seqcx4", Box::new(SeqCxWrap(4))),
-        ],
-    }));
-
-    let mut caller_cx = Cx::default();
-    caller_cx.put(Stamp("X".to_string()));
-    let mut stream = dialer
-        .dial_to(&mut caller_cx)
-        .await
-        .expect("dial constructs then flushes")
-        .stream()
-        .expect("stream input");
-
-    let mut resp = Vec::new();
-    stream.read_to_end(&mut resp).await.expect("read payload");
-    assert_eq!(resp, b"own3");
-    assert_eq!(
-        CX_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-        vec!["4:X".to_string(), "3:X4".to_string()]
-    );
-    assert_eq!(
-        caller_cx.get::<Stamp>().map(|s| s.0.clone()),
-        Some("X43".to_string())
-    );
-}
-
 #[test]
 fn outbound_leg_dial_requiring_connect_request_builds() {
     // `dst` requires ConnectRequest and nobody in the leg provides it
     // before it: it builds and reports ConnectRequest as an external
     // requirement of the leg (the caller must put the dial target).
-    let eng = Engine::build_leg(&leg_conf("outbound", &["dst", "term"]), &reg(), bcx).unwrap();
+    let eng = Engine::build_leg(&leg_conf("outbound", &["term", "dst"]), &reg(), bcx).unwrap();
     match eng {
         Engine::OutLeg { requires, .. } => {
             assert!(

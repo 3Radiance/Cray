@@ -135,7 +135,7 @@ impl Layer for DgramRelay {
                 addr: "stage-pipe".into(),
                 port: 0,
             });
-            let mut d = dialer.dial_to_datagram(cx).await?;
+            let mut d = dialer.dial_to(cx).await?.datagram()?;
             let mut msg = b"relayed:".to_vec();
             msg.extend_from_slice(&buf[..n]);
             poll_fn(|cx| Pin::new(&mut d).poll_send(cx, &msg))
@@ -215,7 +215,7 @@ impl Layer for StreamPipeTerm {
                 addr: "example.com".into(),
                 port: 443,
             });
-            let mut w = dialer.dial_to_stream(cx).await?;
+            let mut w = dialer.dial_to(cx).await?.stream()?;
             let mut buf = Vec::new();
             w.read_to_end(&mut buf).await?;
             DGRAM_LOG
@@ -317,7 +317,7 @@ impl Layer for DgramPipeTerm {
                 addr: "example.com".into(),
                 port: 443,
             });
-            let mut w = dialer.dial_to_datagram(cx).await?;
+            let mut w = dialer.dial_to(cx).await?.datagram()?;
             poll_fn(|cx| Pin::new(&mut w).poll_send(cx, b"ping"))
                 .await
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
@@ -494,14 +494,14 @@ fn inbound_leg_requires_are_reported() {
 #[test]
 fn outbound_leg_builds() {
     let _g = lock_mu();
-    Engine::build_leg(&outbound_leg(&["fakedial", "term"]), &reg(), bcx).unwrap();
+    Engine::build_leg(&outbound_leg(&["term", "fakedial"]), &reg(), bcx).unwrap();
 }
 
 #[test]
 fn outbound_leg_protos_must_be_contiguous() {
     let _g = lock_mu();
     let e = err(Engine::build_leg(
-        &outbound_leg(&["term", "fakedial"]),
+        &outbound_leg(&["fakedial", "term"]),
         &reg(),
         bcx,
     ));
@@ -512,7 +512,7 @@ fn outbound_leg_protos_must_be_contiguous() {
 fn outbound_leg_bad_link_is_rejected() {
     let _g = lock_mu();
     let e = err(Engine::build_leg(
-        &outbound_leg(&["wrap", "fakedial", "term"]),
+        &outbound_leg(&["term", "fakedial", "wrap"]),
         &reg(),
         bcx,
     ));
@@ -535,9 +535,9 @@ type = "tagprobe"
 [[chains.inbound.layers]]
 type = "term"
 [[chains.outbound.layers]]
-type = "fakedial"
-[[chains.outbound.layers]]
 type = "term"
+[[chains.outbound.layers]]
+type = "fakedial"
 "#;
     AppConfig::parse(toml)
         .unwrap()
@@ -565,7 +565,7 @@ fn tagged_inbound_half_lands_in_tag_map() {
 fn tagged_outbound_half_lands_in_tag_map() {
     let _g = lock_mu();
     PROBED_TAGS.lock().unwrap().clear();
-    let mut leg = outbound_leg(&["fakedial", "term"]);
+    let mut leg = outbound_leg(&["term", "fakedial"]);
     leg.name = "worker".to_owned();
     leg.tag = Some("half-out".to_owned());
     let cfg = AppConfig {
@@ -614,7 +614,7 @@ fn inbound_datagram_leg_bad_link_is_rejected() {
 #[test]
 fn outbound_datagram_leg_builds() {
     let _g = lock_mu();
-    Engine::build_leg(&outbound_leg(&["dgramdial", "dgrampipeterm"]), &reg(), bcx).unwrap();
+    Engine::build_leg(&outbound_leg(&["dgrampipeterm", "dgramdial"]), &reg(), bcx).unwrap();
 }
 
 #[tokio::test]
@@ -654,7 +654,7 @@ async fn outbound_datagram_leg_dials_through_own_dialer() {
     let eng = {
         let _g = lock_mu();
         Arc::new(
-            Engine::build_leg(&outbound_leg(&["dgramdial", "dgrampipeterm"]), &reg(), bcx).unwrap(),
+            Engine::build_leg(&outbound_leg(&["dgrampipeterm", "dgramdial"]), &reg(), bcx).unwrap(),
         )
     };
     eng.run(dummy_datagram(), &Cx::default()).await.unwrap();
@@ -668,7 +668,7 @@ async fn outbound_datagram_leg_with_dial_stage_runs() {
         // terminal is the LAST proto, stages are the rest
         Arc::new(
             Engine::build_leg(
-                &outbound_leg(&["dgramdial", "dgramecho", "dgrampipeterm"]),
+                &outbound_leg(&["dgrampipeterm", "dgramecho", "dgramdial"]),
                 &reg(),
                 bcx,
             )
@@ -684,10 +684,10 @@ async fn outbound_datagram_leg_stream_stage_fails_loudly() {
     let eng = {
         let _g = lock_mu();
         // 'term' takes a stream: wrapped as a stream Stage, but the datagram
-        // terminal dials with dial_to_datagram.
+        // terminal expects a datagram from the dialer.
         Arc::new(
             Engine::build_leg(
-                &outbound_leg(&["dgramdial", "term", "dgrampipeterm"]),
+                &outbound_leg(&["dgrampipeterm", "term", "dgramdial"]),
                 &reg(),
                 bcx,
             )
@@ -699,7 +699,10 @@ async fn outbound_datagram_leg_stream_stage_fails_loudly() {
         .await
         .expect_err("stream stage in a datagram dial chain must fail");
     let msg = format!("{err:#}");
-    assert!(msg.contains("use dial_to"), "{msg}");
+    assert!(
+        msg.contains("expected datagram input") && msg.contains("got stream"),
+        "{msg}"
+    );
 }
 
 fn dummy_stream() -> Input {
@@ -708,7 +711,7 @@ fn dummy_stream() -> Input {
 }
 
 /// Datagram stage over a stream (tcp-like) dialer, driven via
-/// dial_to_datagram: the whole tree works end to end.
+/// dial_to + .datagram(): the whole tree works end to end.
 #[tokio::test]
 async fn outbound_leg_dgram_stage_over_stream_dialer() {
     let eng = {
@@ -716,7 +719,7 @@ async fn outbound_leg_dgram_stage_over_stream_dialer() {
         // terminal is the LAST proto, stages are the rest
         Arc::new(
             Engine::build_leg(
-                &outbound_leg(&["fakedial", "dgramecho", "dgrampipeterm"]),
+                &outbound_leg(&["dgrampipeterm", "dgramecho", "fakedial"]),
                 &reg(),
                 bcx,
             )
@@ -735,7 +738,7 @@ async fn dial_to_on_dgram_stage_fails_loudly() {
         let _g = lock_mu();
         Arc::new(
             Engine::build_leg(
-                &outbound_leg(&["fakedial", "dgramecho", "streampipeterm"]),
+                &outbound_leg(&["streampipeterm", "dgramecho", "fakedial"]),
                 &reg(),
                 bcx,
             )
@@ -747,7 +750,10 @@ async fn dial_to_on_dgram_stage_fails_loudly() {
         .await
         .expect_err("dial_to on a datagram stage must fail");
     let msg = format!("{err:#}");
-    assert!(msg.contains("use dial_to_datagram"), "{msg}");
+    assert!(
+        msg.contains("expected stream input") && msg.contains("got datagram"),
+        "{msg}"
+    );
 }
 
 /// Bridge layer inside a dial chain: datagram in the middle, stream out.
@@ -757,7 +763,7 @@ async fn outbound_leg_dgram_to_stream_bridge_runs() {
         let _g = lock_mu();
         Arc::new(
             Engine::build_leg(
-                &outbound_leg(&["dgramdial", "dgramtostream", "streampipeterm"]),
+                &outbound_leg(&["streampipeterm", "dgramtostream", "dgramdial"]),
                 &reg(),
                 bcx,
             )

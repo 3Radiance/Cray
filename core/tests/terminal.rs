@@ -276,7 +276,7 @@ fn outbound_leg_terminal_requires_are_reported() {
     // `fakedial` provides nothing and there is no inbound head, so the
     // terminal's `Secret` requirement is reported in `requires`.
     let eng = Engine::build_leg(
-        &leg_conf("outbound", &["fakedial", "needyterm"]),
+        &leg_conf("outbound", &["needyterm", "fakedial"]),
         &reg(),
         bcx,
     )
@@ -297,7 +297,7 @@ fn outbound_leg_terminal_requiring_dialer_builds() {
     // For an outbound leg `Dialer` is internal (the leg builds its own
     // dialer), so it must NOT be reported as an external requirement.
     let eng = Engine::build_leg(
-        &leg_conf("outbound", &["fakedial", "dialerterm"]),
+        &leg_conf("outbound", &["dialerterm", "fakedial"]),
         &reg(),
         bcx,
     )

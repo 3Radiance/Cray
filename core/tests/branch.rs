@@ -207,7 +207,7 @@ fn branch_inbound_pipe_builds() {
 #[test]
 fn branch_outbound_pipe_builds() {
     let _g = lock_mu();
-    let eng = Engine::build_branch(&outbound_branch(&["fakedial", "wrap"]), &reg(), bcx).unwrap();
+    let eng = Engine::build_branch(&outbound_branch(&["wrap", "fakedial"]), &reg(), bcx).unwrap();
     assert!(matches!(eng, Engine::OutBranch { .. }));
 }
 

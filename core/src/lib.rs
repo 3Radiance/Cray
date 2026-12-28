@@ -6,6 +6,7 @@ pub mod cx;
 pub mod dgram;
 pub mod dial;
 pub mod engine;
+pub mod lazyconn;
 pub mod log;
 pub mod registry;
 
