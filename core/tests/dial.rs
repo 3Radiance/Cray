@@ -314,6 +314,34 @@ impl Layer for SecretProvider {
     }
 }
 
+/// Plain stream source with no Cx requirements: source for outbound Cx order tests.
+struct PlainSource;
+impl Layer for PlainSource {
+    fn ports(&self) -> Ports {
+        Ports::SOURCE
+    }
+    fn call<'a>(&'a self, _i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            let (a, _b) = duplex(64);
+            Ok(Output::Stream(Box::pin(a)))
+        })
+    }
+}
+
+/// WRAP layer that asks for a key provided by another layer in Cx.
+struct SecretRequester;
+impl Layer for SecretRequester {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn requires(&self) -> Vec<Key> {
+        vec![key::<Secret>()]
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move { Ok(Output::Stream(i.stream()?)) })
+    }
+}
+
 fn reg() -> Registry {
     let mut r = Registry::new();
     r.add("src", |_, _| b(Src));
@@ -331,6 +359,8 @@ fn reg() -> Registry {
     r.add("needyproto", |_, _| b(NeedyProto));
     r.add("needydial", |_, _| b(NeedyDial));
     r.add("secretprovider", |_, _| b(SecretProvider));
+    r.add("secretrequester", |_, _| b(SecretRequester));
+    r.add("plain", |_, _| b(PlainSource));
     r.add("fakecr", |_, _| b(FakeCrProvider));
     r
 }
@@ -668,6 +698,49 @@ type = "secretprovider"
 type = "term"
 [[outbound.layers]]
 type = "needydial"
+"#;
+    build_one(toml, &reg());
+}
+
+#[test]
+fn outbound_cx_requester_below_provider_is_rejected() {
+    // Outbound is written top-down like uuid -> wrap -> tls -> tcp:
+    // a wrap asking for a key provided by a layer below it (later in
+    // config) must fail, because Cx order is checked in written order.
+    let toml = r#"
+[[inbound.layers]]
+type = "plain"
+[[outbound.layers]]
+type = "term"
+[[outbound.layers]]
+type = "secretrequester"
+[[outbound.layers]]
+type = "secretprovider"
+[[outbound.layers]]
+type = "plain"
+"#;
+    let e = build_err(toml);
+    assert!(
+        e.contains("outbound") && e.contains("secretrequester") && e.contains("Secret"),
+        "{e}"
+    );
+}
+
+#[test]
+fn outbound_cx_provider_above_requester_builds() {
+    // uuid -> wrap1(provides) -> wrap2(requires): earlier written layer
+    // satisfies the later layer, so the outbound chain builds.
+    let toml = r#"
+[[inbound.layers]]
+type = "plain"
+[[outbound.layers]]
+type = "term"
+[[outbound.layers]]
+type = "secretprovider"
+[[outbound.layers]]
+type = "secretrequester"
+[[outbound.layers]]
+type = "plain"
 "#;
     build_one(toml, &reg());
 }
