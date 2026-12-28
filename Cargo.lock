@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "cray"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "cray-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "cray-layers"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "brotli",
