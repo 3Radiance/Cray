@@ -6,9 +6,11 @@ use cray_core::{
 use serde::Deserialize;
 use std::time::Duration;
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("unix", build);
+submit_docs!("unix", "eng", include_str!("../../docs/eng/unix.md"));
+submit_docs!("unix", "ru", include_str!("../../docs/ru/unix.md"));
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

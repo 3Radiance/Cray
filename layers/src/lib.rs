@@ -1,5 +1,9 @@
 use cray_core::{Factory, Registry};
 use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+
+pub use inventory;
 
 pub(crate) fn deserialize_from_str<'de, T, D>(deserializer: D) -> Result<T, D::Error>
 where
@@ -22,6 +26,7 @@ where
         .transpose()
 }
 
+pub mod bridge;
 pub mod crypto;
 pub mod dispatch;
 pub mod dns;
@@ -64,44 +69,77 @@ pub fn register(r: &mut Registry) {
     register_all(r);
 }
 
-pub fn layer_docs(name: &str, lang: &str) -> Option<&'static str> {
-    match (name, lang) {
-        ("tcp", "eng") => Some(include_str!("../../docs/eng/tcp.md")),
-        ("tcp", "ru") => Some(include_str!("../../docs/ru/tcp.md")),
-        ("unix", "eng") => Some(include_str!("../../docs/eng/unix.md")),
-        ("unix", "ru") => Some(include_str!("../../docs/ru/unix.md")),
-        ("udp", "eng") => Some(include_str!("../../docs/eng/udp.md")),
-        ("udp", "ru") => Some(include_str!("../../docs/ru/udp.md")),
-        ("tun", "eng") => Some(include_str!("../../docs/eng/tun.md")),
-        ("tun", "ru") => Some(include_str!("../../docs/ru/tun.md")),
-        ("dispatch", "eng") => Some(include_str!("../../docs/eng/dispatch.md")),
-        ("dispatch", "ru") => Some(include_str!("../../docs/ru/dispatch.md")),
-        ("router", "eng") => Some(include_str!("../../docs/eng/router.md")),
-        ("router", "ru") => Some(include_str!("../../docs/ru/router.md")),
-        ("tls", "eng") => Some(include_str!("../../docs/eng/transport/tls.md")),
-        ("tls", "ru") => Some(include_str!("../../docs/ru/transport/tls.md")),
-        ("http2", "eng") => Some(include_str!("../../docs/eng/transport/http2.md")),
-        ("http2", "ru") => Some(include_str!("../../docs/ru/transport/http2.md")),
-        ("xhttp2", "eng") => Some(include_str!("../../docs/eng/transport/xhttp2.md")),
-        ("xhttp2", "ru") => Some(include_str!("../../docs/ru/transport/xhttp2.md")),
-        ("uuid", "eng") => Some(include_str!("../../docs/eng/protocol/uuid.md")),
-        ("uuid", "ru") => Some(include_str!("../../docs/ru/protocol/uuid.md")),
-        ("pipe", "eng") => Some(include_str!("../../docs/eng/protocol/pipe.md")),
-        ("pipe", "ru") => Some(include_str!("../../docs/ru/protocol/pipe.md")),
-        ("http-proxy", "eng") => Some(include_str!("../../docs/eng/proxy/http-proxy.md")),
-        ("http-proxy", "ru") => Some(include_str!("../../docs/ru/proxy/http-proxy.md")),
-        ("jitter", "eng") => Some(include_str!("../../docs/eng/wrappers/jitter.md")),
-        ("jitter", "ru") => Some(include_str!("../../docs/ru/wrappers/jitter.md")),
-        ("fragment", "eng") => Some(include_str!("../../docs/eng/wrappers/fragment.md")),
-        ("fragment", "ru") => Some(include_str!("../../docs/ru/wrappers/fragment.md")),
-        ("pad", "eng") => Some(include_str!("../../docs/eng/wrappers/pad.md")),
-        ("pad", "ru") => Some(include_str!("../../docs/ru/wrappers/pad.md")),
-        ("auth", "eng") => Some(include_str!("../../docs/eng/wrappers/auth.md")),
-        ("auth", "ru") => Some(include_str!("../../docs/ru/wrappers/auth.md")),
-        ("resolver", "eng") => Some(include_str!("../../docs/eng/dns/resolver.md")),
-        ("resolver", "ru") => Some(include_str!("../../docs/ru/dns/resolver.md")),
-        ("forwarder", "eng") => Some(include_str!("../../docs/eng/dns/forwarder.md")),
-        ("forwarder", "ru") => Some(include_str!("../../docs/ru/dns/forwarder.md")),
-        _ => None,
+pub struct LayerDocs {
+    pub name: &'static str,
+    pub lang: &'static str,
+    pub docs: &'static str,
+}
+
+inventory::collect!(LayerDocs);
+
+#[macro_export]
+macro_rules! submit_docs {
+    ($name:expr, $lang:expr, $docs:expr) => {
+        $crate::inventory::submit! {
+            $crate::LayerDocs {
+                name: $name,
+                lang: $lang,
+                docs: $docs
+            }
+        }
+    };
+}
+
+pub fn register_docs(r: &mut Docs) {
+    for entry in inventory::iter::<LayerDocs> {
+        r.add(entry.name, entry.lang, entry.docs);
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Docs(HashMap<(String, String), &'static str>);
+
+impl Docs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add(&mut self, name: &str, lang: &str, docs: &'static str) -> &mut Self {
+        if self
+            .0
+            .insert((name.to_string(), lang.to_string()), docs)
+            .is_some()
+        {
+            panic!("duplicate layer name '{name}'");
+        }
+        self
+    }
+
+    pub fn get(&self, name: &str, lang: &str) -> Option<&'static str> {
+        self.0.get(&(name.to_string(), lang.to_string())).copied()
+    }
+
+    pub fn names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.0.keys().map(|(name, _)| name.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    pub fn names_with_langs(&self) -> Vec<(&str, Vec<&str>)> {
+        let mut grouped: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (name, lang) in self.0.keys() {
+            grouped
+                .entry(name.as_str())
+                .or_default()
+                .push(lang.as_str());
+        }
+        grouped
+            .into_iter()
+            .map(|(name, mut langs)| {
+                langs.sort_unstable();
+                (name, langs)
+            })
+            .collect()
     }
 }

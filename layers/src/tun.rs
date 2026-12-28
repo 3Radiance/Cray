@@ -9,9 +9,11 @@ use std::sync::Mutex;
 use tokio_tun::TunBuilder;
 use tokio_tun::TunQueue;
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("tun", build);
+submit_docs!("tun", "eng", include_str!("../../docs/eng/tun.md"));
+submit_docs!("tun", "ru", include_str!("../../docs/ru/tun.md"));
 
 pub static TUN_FD: Mutex<Option<OwnedFd>> = Mutex::new(None);
 

@@ -171,11 +171,14 @@ fn fake_engine() -> Arc<Engine> {
 name = "dns-test"
 tag = "dns-test"
 [[chains.outbound.layers]]
+type = "dgram-bridge"
+[[chains.outbound.layers]]
 type = "fakedoh"
 "#,
     )
     .unwrap();
     let mut reg = Registry::new();
+    reg.add("dgram-bridge", cray_layers::bridge::dgram_bridge::build);
     reg.add("fakedoh", build_fakedoh);
     let eng = Engine::build_branch(&cfg.chains[0], &reg, |side: Side| BuildCx {
         side,

@@ -21,9 +21,19 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("http2", build);
+submit_docs!(
+    "http2",
+    "eng",
+    include_str!("../../../docs/eng/transport/http2.md")
+);
+submit_docs!(
+    "http2",
+    "ru",
+    include_str!("../../../docs/ru/transport/http2.md")
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

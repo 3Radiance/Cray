@@ -16,9 +16,11 @@ use tokio::net::TcpSocket;
 
 use crate::dns::{LookupTarget, lookup_host, register_domain, strip_host_port};
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("tcp", build);
+submit_docs!("tcp", "eng", include_str!("../../docs/eng/tcp.md"));
+submit_docs!("tcp", "ru", include_str!("../../docs/ru/tcp.md"));
 
 pub static PROTECT: Mutex<Option<Arc<dyn SocketProtect>>> = Mutex::new(None);
 

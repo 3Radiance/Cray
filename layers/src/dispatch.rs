@@ -4,9 +4,15 @@ use cray_core::{Engine, log_tag};
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("dispatch", build);
+submit_docs!(
+    "dispatch",
+    "eng",
+    include_str!("../../docs/eng/dispatch.md")
+);
+submit_docs!("dispatch", "ru", include_str!("../../docs/ru/dispatch.md"));
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

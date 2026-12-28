@@ -220,6 +220,8 @@ type = "forwarder"
 name = "doh"
 tag = "doh"
 [[chains.outbound.layers]]
+type = "dgram-bridge"
+[[chains.outbound.layers]]
 type = "fakedoh"
 "#;
     let cfg = AppConfig::parse(toml).unwrap();

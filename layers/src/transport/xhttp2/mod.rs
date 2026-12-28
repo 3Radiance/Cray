@@ -16,9 +16,19 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("xhttp2", build);
+submit_docs!(
+    "xhttp2",
+    "eng",
+    include_str!("../../../../docs/eng/transport/xhttp2.md")
+);
+submit_docs!(
+    "xhttp2",
+    "ru",
+    include_str!("../../../../docs/ru/transport/xhttp2.md")
+);
 
 pub mod client;
 pub mod reorder;

@@ -17,9 +17,19 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_btls::SslStream;
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("tls", build);
+submit_docs!(
+    "tls",
+    "eng",
+    include_str!("../../../docs/eng/transport/tls.md")
+);
+submit_docs!(
+    "tls",
+    "ru",
+    include_str!("../../../docs/ru/transport/tls.md")
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

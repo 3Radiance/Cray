@@ -5,7 +5,8 @@ use super::maps::{
 use anyhow::{Context, Result, bail};
 use cray_core::engine::EngineKind;
 use cray_core::{
-    BoxFuture, BoxedStream, BuildCx, Cx, Engine, Input, Layer, Output, Ports, Side, log_tag,
+    AsyncDatagramReadExt, AsyncDatagramWriteExt, BoxFuture, BoxedDatagram, BuildCx, Cx, Engine,
+    Input, Layer, Output, Ports, Side, log_tag,
 };
 use hickory_proto::op::{Message, Query, ResponseCode};
 use hickory_proto::rr::RData;
@@ -16,12 +17,21 @@ use std::net::IpAddr;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::task::Waker;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Duration, Instant, interval};
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("resolver", build);
+submit_docs!(
+    "resolver",
+    "eng",
+    include_str!("../../../docs/eng/dns/resolver.md")
+);
+submit_docs!(
+    "resolver",
+    "ru",
+    include_str!("../../../docs/ru/dns/resolver.md")
+);
 
 fn default_request_timeout() -> u32 {
     5
@@ -102,17 +112,17 @@ impl Layer for Resolver {
     }
 }
 
-async fn connect_doh(eng: &Arc<Engine>, timeout: Duration) -> Result<BoxedStream> {
+async fn connect(eng: &Arc<Engine>, timeout: Duration) -> Result<BoxedDatagram> {
     let input = tokio::time::timeout(timeout, eng.apply_out(&mut Cx::default(), Input::None))
         .await
-        .map_err(|_| anyhow::anyhow!("DoH branch connect timed out after {timeout:?}"))??;
-    Ok(input.stream()?)
+        .map_err(|_| anyhow::anyhow!("DNS branch connect timed out after {timeout:?}"))??;
+    Ok(input.datagram()?)
 }
 
 pub fn start_resolver(interval_time: Duration, request_timeout: Duration, eng: Arc<Engine>) {
     tokio::spawn(async move {
         let mut tick = interval(interval_time.max(Duration::from_millis(1)));
-        let mut doh: Option<BoxedStream> = None;
+        let mut udp: Option<BoxedDatagram> = None;
         let mut buf = [0u8; 5000];
         let map = match get_resolver_map() {
             Ok(map) => map.clone(),
@@ -139,11 +149,11 @@ pub fn start_resolver(interval_time: Duration, request_timeout: Duration, eng: A
                 continue;
             }
 
-            if doh.is_none() {
-                match connect_doh(&eng, request_timeout).await {
-                    Ok(stream) => doh = Some(stream),
+            if udp.is_none() {
+                match connect(&eng, request_timeout).await {
+                    Ok(u) => udp = Some(u),
                     Err(e) => {
-                        log_tag!(warn, "DNS", "DoH connect failed, retry next tick: {e:#}");
+                        log_tag!(warn, "DNS", "connect failed, retry next tick: {e:#}");
                         continue;
                     }
                 }
@@ -151,7 +161,7 @@ pub fn start_resolver(interval_time: Duration, request_timeout: Duration, eng: A
 
             let mut dead = false;
             {
-                let stream = doh.as_mut().expect("connected above");
+                let udp = udp.as_mut().expect("connected above");
                 for req in pending {
                     let msg = match build_msg(&req) {
                         Ok(msg) => msg,
@@ -167,13 +177,13 @@ pub fn start_resolver(interval_time: Duration, request_timeout: Duration, eng: A
                     };
                     let expected_id = u16::from_be_bytes([msg[0], msg[1]]);
                     let exchange = async {
-                        stream.write_all(&msg).await?;
-                        Ok::<usize, anyhow::Error>(stream.read(&mut buf).await?)
+                        udp.send(&msg).await?;
+                        Ok::<usize, anyhow::Error>(udp.recv(&mut buf).await?)
                     };
                     let n = match tokio::time::timeout(request_timeout, exchange).await {
                         Ok(Ok(n)) => n,
                         Ok(Err(e)) => {
-                            log_tag!(warn, "DNS", "DoH exchange for {req:?} failed: {e:#}");
+                            log_tag!(warn, "DNS", "exchange for {req:?} failed: {e:#}");
                             dead = true;
                             break;
                         }
@@ -181,14 +191,14 @@ pub fn start_resolver(interval_time: Duration, request_timeout: Duration, eng: A
                             log_tag!(
                                 warn,
                                 "DNS",
-                                "DoH exchange for {req:?} timed out after {request_timeout:?}"
+                                "exchange for {req:?} timed out after {request_timeout:?}"
                             );
                             dead = true;
                             break;
                         }
                     };
                     if n == 0 {
-                        log_tag!(warn, "DNS", "DoH stream closed by peer");
+                        log_tag!(warn, "DNS", "udp closed by peer");
                         dead = true;
                         break;
                     }
@@ -216,7 +226,7 @@ pub fn start_resolver(interval_time: Duration, request_timeout: Duration, eng: A
                 }
             }
             if dead {
-                doh = None;
+                udp = None;
             }
         }
     });

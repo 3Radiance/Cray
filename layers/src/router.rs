@@ -1,4 +1,4 @@
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 use anyhow::{Result, anyhow, bail};
 use cray_core::{BoxFuture, BuildCx, Cx, Dialer, Input, Key, Layer, Output, Ports, Side};
 use cray_core::{Engine, log_tag};
@@ -6,6 +6,8 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 submit_layer!("router", build);
+submit_docs!("router", "eng", include_str!("../../docs/eng/router.md"));
+submit_docs!("router", "ru", include_str!("../../docs/ru/router.md"));
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

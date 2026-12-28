@@ -4,9 +4,19 @@ use anyhow::{Result, anyhow};
 use cray_core::log_tag;
 use cray_core::{BoxFuture, BuildCx, Cx, Dialer, Input, Layer, Output, Ports, World};
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("pipe", build);
+submit_docs!(
+    "pipe",
+    "eng",
+    include_str!("../../../docs/eng/protocol/pipe.md")
+);
+submit_docs!(
+    "pipe",
+    "ru",
+    include_str!("../../../docs/ru/protocol/pipe.md")
+);
 
 pub fn build(_params: &toml::Table, _bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     Ok(Box::new(Pipe))

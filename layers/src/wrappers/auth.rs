@@ -9,9 +9,19 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("auth", build);
+submit_docs!(
+    "auth",
+    "eng",
+    include_str!("../../../docs/eng/wrappers/auth.md")
+);
+submit_docs!(
+    "auth",
+    "ru",
+    include_str!("../../../docs/ru/wrappers/auth.md")
+);
 
 pub const HDR: usize = 32 + 2;
 const MAX_FRAME_BODY: usize = 16 * 1024;

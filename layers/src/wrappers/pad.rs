@@ -11,9 +11,19 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("pad", build);
+submit_docs!(
+    "pad",
+    "eng",
+    include_str!("../../../docs/eng/wrappers/pad.md")
+);
+submit_docs!(
+    "pad",
+    "ru",
+    include_str!("../../../docs/ru/wrappers/pad.md")
+);
 
 const HDR: usize = 2 + 2;
 const MAX_FRAME_BODY: usize = 16 * 1024;

@@ -12,9 +12,19 @@ use tokio::time::Duration;
 
 use crate::dns::register_domain;
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("http-proxy", build);
+submit_docs!(
+    "http-proxy",
+    "eng",
+    include_str!("../../../docs/eng/proxy/http-proxy.md")
+);
+submit_docs!(
+    "http-proxy",
+    "ru",
+    include_str!("../../../docs/ru/proxy/http-proxy.md")
+);
 
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 

@@ -11,9 +11,19 @@ use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Duration, Instant, Sleep};
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("jitter", build);
+submit_docs!(
+    "jitter",
+    "eng",
+    include_str!("../../../docs/eng/wrappers/jitter.md")
+);
+submit_docs!(
+    "jitter",
+    "ru",
+    include_str!("../../../docs/ru/wrappers/jitter.md")
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -17,8 +17,18 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 submit_layer!("forwarder", build);
+submit_docs!(
+    "forwarder",
+    "eng",
+    include_str!("../../../docs/eng/dns/forwarder.md")
+);
+submit_docs!(
+    "forwarder",
+    "ru",
+    include_str!("../../../docs/ru/dns/forwarder.md")
+);
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 

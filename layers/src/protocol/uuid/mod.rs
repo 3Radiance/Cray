@@ -8,9 +8,19 @@ use cray_core::{
 use serde::Deserialize;
 use std::time::Duration;
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("uuid", build);
+submit_docs!(
+    "uuid",
+    "eng",
+    include_str!("../../../../docs/eng/protocol/uuid.md")
+);
+submit_docs!(
+    "uuid",
+    "ru",
+    include_str!("../../../../docs/ru/protocol/uuid.md")
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

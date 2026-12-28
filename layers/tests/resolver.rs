@@ -124,11 +124,14 @@ fn fake_engine() -> Arc<Engine> {
 name = "dns-test"
 tag = "dns-test"
 [[chains.outbound.layers]]
+type = "dgram-bridge"
+[[chains.outbound.layers]]
 type = "fakedoh"
 "#,
     )
     .unwrap();
     let mut reg = Registry::new();
+    reg.add("dgram-bridge", cray_layers::bridge::dgram_bridge::build);
     reg.add("fakedoh", build_fakedoh);
     let eng = Engine::build_branch(&cfg.chains[0], &reg, |side: Side| BuildCx {
         side,
@@ -215,9 +218,10 @@ async fn start_resolver_resolves_pending_and_skips_const() {
 }
 
 /// Live path modelled on fingerprint_peet::capture: branch built from
-/// TOML (tcp -> tls -> http2 unary), Arc<Engine> passed to start_resolver.
-/// tcp goes to the IP literal 8.8.8.8:443 — resolving a domain here would
-/// make the resolver resolve itself (deadlock). SNI/host — dns.google.
+/// TOML written top-down (dgram-bridge -> http2 unary -> tls -> tcp),
+/// Arc<Engine> passed to start_resolver. tcp goes to the IP literal
+/// 8.8.8.8:443 — resolving a domain here would make the resolver resolve
+/// itself (deadlock). SNI/host — dns.google.
 #[tokio::test]
 #[ignore = "live network to 8.8.8.8:443; run: cargo test -p cray-layers --test resolver -- --ignored"]
 async fn start_resolver_live_doh_branch() {
@@ -235,6 +239,9 @@ async fn start_resolver_live_doh_branch() {
     let toml_text = format!(
         r#"[[chains]]
 name = "dns"
+
+[[chains.outbound.layers]]
+type = "dgram-bridge"
 
 [[chains.outbound.layers]]
 type = "http2"
@@ -255,10 +262,10 @@ http2 = "{}"
 type = "tcp"
 addr = "8.8.8.8:443"
 "#,
-        esc(&profile.join("tls.toml")),
-        esc(&profile.join("http2.toml")),
         esc(&profile.join("http2.toml")),
         esc(&conf.join("dns-headers.toml")),
+        esc(&profile.join("tls.toml")),
+        esc(&profile.join("http2.toml")),
     );
 
     let cfg = AppConfig::parse(&toml_text).unwrap();

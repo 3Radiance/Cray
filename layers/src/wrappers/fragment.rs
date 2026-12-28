@@ -10,9 +10,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::submit_layer;
+use crate::{submit_docs, submit_layer};
 
 submit_layer!("fragment", build);
+submit_docs!(
+    "fragment",
+    "eng",
+    include_str!("../../../docs/eng/wrappers/fragment.md")
+);
+submit_docs!(
+    "fragment",
+    "ru",
+    include_str!("../../../docs/ru/wrappers/fragment.md")
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
