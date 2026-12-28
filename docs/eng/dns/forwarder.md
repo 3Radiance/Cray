@@ -1,6 +1,6 @@
 # `forwarder` layer
 
-Terminal datagram layer: a local DNS server front-end that answers queries **only from the resolver map** — it never talks upstream itself (the `resolver` loop is the sole DoH client). On a miss it registers the name as pending, waits for the resolver to fill and wake the slot (5 s timeout), and answers NXDOMAIN on timeout/`Incorrect`. Full mechanics: see [dns.md](../dns.md).
+Terminal datagram layer: a local DNS server front-end that answers queries **only from the resolver map** — it never talks upstream itself (the `resolver` loop is the sole upstream DNS client). On a miss it registers the name as pending, waits for the resolver to fill and wake the slot (5 s timeout), and answers NXDOMAIN on timeout/`Incorrect`. Full mechanics: see [dns.md](../dns.md).
 
 - **Ports:** `TERMINAL_DGRAM` (`Datagram → Done`)
 - **Side:** inbound (as the terminal of a datagram leg behind a `udp` listener).

@@ -200,6 +200,23 @@ add `pub mod fragment;` to the parent `mod.rs`, and put one
 needed. Registering a duplicate name panics at startup, so keep
 names unique.
 
+Layer docs self-register the same way with `submit_docs!`, backed by
+`inventory::iter::<LayerDocs>` and collected by `register_docs` into `Docs`:
+
+```rust
+use crate::{submit_docs, submit_layer};
+
+submit_layer!("fragment", build);
+submit_docs!("fragment", "eng", include_str!("../../../docs/eng/wrappers/fragment.md"));
+submit_docs!("fragment", "ru", include_str!("../../../docs/ru/wrappers/fragment.md"));
+```
+
+`Docs` stores `(name, lang) -> doc`; `Docs::names()` lists unique layer names
+and `Docs::names_with_langs()` groups languages per name. The CLI exposes the
+registries directly: `cray --layers` lists registered layer names, bare
+`cray --docs` lists documented layers with their languages, and
+`cray --docs <name> --lang eng|ru` prints one embedded doc.
+
 The name in `submit_layer!("...")` is the `type = "..."` value in TOML.
 Layer names are lowercase, hyphen-separated.
 
@@ -223,7 +240,7 @@ two item worlds — streams and datagrams — with the same roles mirrored
 | `Ports::SOURCE_DGRAM` / `LISTENER_DGRAM` | `Nothing` | `Datagram` / `Datagrams` | Datagram source / listener (`udp`) |
 | `Ports::WRAP_DGRAM` / `ACCEPT_DGRAM` / `TERMINAL_DGRAM` | `Datagram` | `Datagram` / `Datagrams` / `Done` | Datagram transform / multiplex / protocol (no built-in layers use these yet) |
 | bridges (`DGRAM_STREAM`, `STREAM_DGRAM`, `DGRAM_STREAMS`, `STREAM_DGRAMS`) | one single item of the other world | one single item (or acceptor) | Cross-world single links — the link validator accepts `Stream -> Datagram` and `Datagram -> Stream` |
-| `*_ANY` (`SOURCE_ANY`, `WRAP_ANY`, `TERMINAL_ANY`, `ANY_STREAM`, `ANY_DGRAM`, ...) | `Any` | `Any` / `Done` | Either world, decided at runtime: an `Any` taker accepts a stream or a datagram (it matches on `Input`), an `Any` giver may produce either, and `Any → Any` passes the world through unchanged. Build checks are propagation-based, not pairwise: `feeds` allows `Any` in both directions, `check_world_flow` tracks the single concrete world fixed by typed ports (`Any` leaves it unchanged; contradictions are rejected), `check_terminal_world` applies it at terminals, and legs/branches store the result as their engine `world`. A `Nothing -> Any` source fixes the whole chain to `Any`: any typed `takes`/`gives` above it is a build error. A full-`Any` chain takes its world from a `World` descriptor in `Cx` to type each lazy layer. Dial/branch segments still must hand out a single typed port unless the next layer takes `Any` (`check_gives_single`). `TERMINAL_ANY` is a valid terminal; the stage pipe into it is built for the world actually flowing into the preceding stage |
+| `*_ANY` (`SOURCE_ANY`, `WRAP_ANY`, `TERMINAL_ANY`, `ANY_STREAM`, `ANY_DGRAM`, ...) | `Any` | `Any` / `Done` | Either world, decided at runtime: an `Any` taker accepts a stream or a datagram (it matches on `Input`), an `Any` giver may produce either, and `Any → Any` passes the world through unchanged. Build checks are propagation-based, not pairwise: `feeds` allows `Any` in both directions, `check_world_flow` tracks the single concrete world fixed by typed ports (`Any` leaves it unchanged; contradictions are rejected), `check_terminal_world` applies it at terminals, and legs/branches store the result as their engine `world`. A `Nothing -> Any` source fixes the whole chain to `Any`: any typed `takes`/`gives` above it is a build error. A full-`Any` chain takes its world from a `World` descriptor in `Cx` to type each lazy layer. Dial/branch segments may end on either a typed port or `Any` — `check_gives_single` accepts `Stream`/`Datagram`/`Any`; non-world givers (`Streams`/`Datagrams`) are rejected. `TERMINAL_ANY` is a valid terminal; the stage pipe into it is built for the world actually flowing into the preceding stage |
 
 Real layers:
 
@@ -248,8 +265,8 @@ Chain classification and rules the engine enforces at startup
   protocol layers (`gives = Done`) are contiguous (a suffix on inbound, a
   prefix on outbound), exactly one becomes the terminal (last inbound
   protocol, else first outbound protocol) and the rest run as stages; every
-  outbound transport layer must give a single `Stream`/`Datagram` so the side
-  can be used for dialing. `Cx` `requires()`/`provides()` checks follow the
+  outbound transport layer must give a single `Stream`/`Datagram` or `Any` so
+  the side can be used for dialing. `Cx` `requires()`/`provides()` checks follow the
   written order: inbound source → handler, outbound protocol → transport
   (upper keys are available to the layers below).
 - **Leg** (one side with protocol layers — suffix inbound, prefix outbound):
@@ -258,9 +275,8 @@ Chain classification and rules the engine enforces at startup
   may own a listener/accept loop — the driver accepts per connection and runs
   the terminal).
 - **Branch** (one side, no protocols): any `gives = Done` fails the build,
-  and every layer must give a single `Stream`/`Datagram` (or `Any`
-  immediately before an `Any`-taking bridge) — no `Streams`/`Datagrams`
-  givers, hence no listener/accept loop of its own. Outbound branches are
+  and every layer must give a single `Stream`/`Datagram` or `Any` — no
+  `Streams`/`Datagrams` givers, hence no listener/accept loop of its own. Outbound branches are
   written top-down too and reversed for link checks. Links use
   `feeds_passthrough` (single-item links only, cross-world and `Any`
   bridges allowed), and the first layer may take `Nothing`, `Stream`,
@@ -374,9 +390,11 @@ Name resolution has exactly one upstream owner — see
 for layer authors:
 
 - **The `resolver` layer** (INIT, inbound only) initializes the global
-  map and modes and spawns the resolver loop — the sole DoH client. It
-  owns one outbound branch (`branch = "..."`, http2 unary → tls → tcp)
-  and fills `DashMap<DNSReq, DNSRes>` in `layers/src/dns/maps.rs`.
+  map and modes and spawns the resolver loop — the sole upstream DNS
+  client. It owns one outbound branch (`branch = "..."`) that yields a
+  datagram endpoint (`send`/`recv`); for DoH the branch starts with
+  `dgram-bridge` (`dgram-bridge → http2 unary → tls → tcp`) and it fills
+  `DashMap<DNSReq, DNSRes>` in `layers/src/dns/maps.rs`.
 - **The `forwarder` layer** (terminal datagram) only *serves* the map:
   it parses a client query, answers from the slot when present, and on
   a miss registers `NonResolved` and waits for the resolver to fill and
@@ -495,7 +513,10 @@ the bottom socket before the upper layer even decides whether it wants it.
 
 `lazy_chain` is also generalized with an optional starting input
 (`lazy_chain(chain, cx, Some(input), label)`), used by outbound branch
-`apply`/`apply_out`.
+`apply`/`apply_out`: if a layer's static world is unresolved (`Any`) and there
+is a concrete starting input (`Stream`/`Datagram`), the lazy wrapper takes its
+world from that input first and only falls back to the `World` descriptor in
+`Cx` when there is no concrete input.
 
 ## Default timeout and timeouts in the config
 
@@ -608,8 +629,8 @@ Run the suite with `cargo test --workspace`, or one crate with
 ## Checklist for a new layer
 
 - code: one module under `layers/src/`, self-registered with `submit_layer!`
+- docs: `submit_docs!` for both languages, embedding pages from `docs/eng/` **and** `docs/ru/`
 - tests in `layers/tests/`
-- a page in `docs/eng/` **and** `docs/ru/`
 - updated `README.md` / `README.ru.md`, if the layer changes the list of
   capabilities
 

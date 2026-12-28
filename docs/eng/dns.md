@@ -1,14 +1,15 @@
 # Internal DNS: resolver, forwarder, lookup
 
 Cray resolves names through its own DNS layer instead of the system
-resolver. One component talks to upstream DNS-over-HTTPS, the others only
-read the shared map it fills.
+resolver. One component talks to upstream DNS (in the examples below over
+HTTP/2 DoH, wrapped by `dgram-bridge`), the others only read the shared map it
+fills.
 
 ## Who owns what
 
 | Piece | Role |
 |---|---|
-| `resolver` layer (`Ports::INIT`) | The **sole DoH client**. On build it initializes the global map/modes and spawns the resolver loop, which owns one DoH stream through the outbound branch named by `branch` and fills the map. |
+| `resolver` layer (`Ports::INIT`) | The **sole upstream DNS client**. On build it initializes the global map/modes and spawns the resolver loop, which owns one datagram endpoint through the outbound branch named by `branch` (send/recv; for DoH the branch starts with `dgram-bridge` to wrap the HTTP/2 stream) and fills the map. |
 | `forwarder` layer (`Ports::TERMINAL_DGRAM`) | Serves DNS clients from the map. Never talks upstream: on a miss it registers the name as pending and waits for the resolver to fill and wake it. |
 | `lookup_host()` / `register_domain()` (`layers/src/dns/mod.rs`) | Public API for other layers (`tcp`, `udp`, …) that need a destination IP (and optionally ECH) without speaking DNS wire format. |
 | Global map + modes (`layers/src/dns/maps.rs`) | `DashMap<DNSReq, DNSRes>` plus the two mode singletons. Initialized once by the resolver layer's `build()`. |
@@ -19,7 +20,7 @@ Data flow for a cold name:
 client query ──▶ forwarder ──miss──▶ map[req] = NonResolved { wakers }
                     ▲                      │ resolver loop picks it up
                     │                      ▼
-                    └── wake ◀── map[req] = Resolved ── DoH branch (http2 unary→tls→tcp)
+                    └── wake ◀── map[req] = Resolved ── DoH branch (dgram-bridge→http2 unary→tls→tcp)
 ```
 
 Identical concurrent questions coalesce: they all register wakers on the
@@ -75,7 +76,7 @@ type = "resolver"
 domain_mode = "DualStack"      # OnlyIpv4 | OnlyIpv6 | DualStack
 resolver_mode = "Strict"       # Strict | Chilled
 interval = 1                   # seconds between map sweeps (> 0, required)
-request_timeout = 2            # seconds per DoH exchange (default 5)
+request_timeout = 2            # seconds per upstream exchange (default 5)
 branch = "doh"                 # tag of the outbound branch below
 
 # Optional static entries, served forever and never re-queried:
@@ -84,13 +85,19 @@ branch = "doh"                 # tag of the outbound branch below
 # ]
 ```
 
-The branch is a plain outbound pipeline, written top-down (http2 unary → tls → tcp DoH).
-One POST per query, responses read back in order:
+The resolver itself is transport-agnostic: it talks to its `branch` through a
+datagram endpoint (`send`/`recv`), not a stream. For DoH the branch is a plain
+outbound pipeline written top-down, with `dgram-bridge` first to wrap the
+unary HTTP/2 stream into a datagram endpoint: `dgram-bridge → http2 unary → tls
+→ tcp`. One POST per query, responses read back in order:
 
 ```toml
 [[chains]]
 name = "doh"
 tag = "doh"
+
+[[chains.outbound.layers]]
+type = "dgram-bridge"
 
 [[chains.outbound.layers]]
 type = "http2"
@@ -144,6 +151,9 @@ name = "doh"
 tag = "doh"
 
 [[chains.outbound.layers]]
+type = "dgram-bridge"
+
+[[chains.outbound.layers]]
 type = "http2"
 host = "dns.google"
 path = "/dns-query"
@@ -168,9 +178,10 @@ Resolver loop behavior (`start_resolver`):
 - sweeps the map every `interval`: `NonResolved` entries and expired
   `Resolved`/`ResolvedHTTPS` entries are (re)queried; `ConstResolved`
   and `Incorrect` are terminal;
-- connects the branch lazily, keeps one DoH stream, reconnects on the
-  next tick after any transport/parse failure (nothing in the loop may
-  panic — a dead loop would silently stop filling the map);
+- connects the branch lazily, keeps one upstream datagram endpoint
+  (`send`/`recv`), reconnects on the next tick after any
+  transport/parse failure (nothing in the loop may panic — a dead loop
+  would silently stop filling the map);
 - per-exchange timeout `request_timeout`; a malformed domain is parked
   as `Incorrect` instead of being retried forever;
 - answers: `NXDomain` → `Incorrect` (terminal), other error codes
@@ -213,6 +224,9 @@ tags = ["dns-worker"]
 [[chains]]
 name = "doh"
 tag = "doh"
+
+[[chains.outbound.layers]]
+type = "dgram-bridge"
 
 [[chains.outbound.layers]]
 type = "http2"
