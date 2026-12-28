@@ -366,15 +366,11 @@ pub(crate) fn check_inbound_handoff(
 }
 
 pub(crate) fn check_gives_single(entries: &[Entry], label: &str) -> Result<()> {
-    for (i, e) in entries.iter().enumerate() {
+    for e in entries.iter() {
         let gives = e.layer.ports().gives;
-        let any_before_bridge = gives == Port::Any
-            && entries
-                .get(i + 1)
-                .is_some_and(|next| next.layer.ports().takes == Port::Any);
         ensure!(
-            matches!(gives, Port::Stream | Port::Datagram) || any_before_bridge,
-            "{label}: layer '{}' must give a single stream or datagram (it is used for dialing)",
+            matches!(gives, Port::Stream | Port::Datagram | Port::Any),
+            "{label}: layer '{}' must give a single stream or datagram or any (it is used for dialing)",
             e.name
         );
     }

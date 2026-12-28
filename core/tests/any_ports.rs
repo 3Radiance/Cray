@@ -536,16 +536,15 @@ fn any_wrap_to_typed_wrap_is_rejected() {
 }
 
 #[test]
-fn outbound_leg_any_giver_without_converter_is_rejected() {
+fn outbound_leg_any_giver_without_converter_builds() {
     let _g = lock_mu();
-    // In a dial chain the Any layer would be the last giver before the
-    // terminal: dial layers must hand out a single typed port.
-    let e = err(Engine::build_leg(
+    // Any is now accepted as the terminal giver in a dial branch/branch chain.
+    Engine::build_leg(
         &outbound_leg(&["termstream", "anywrap", "srcstream"]),
         &reg(),
         bcx,
-    ));
-    assert!(e.contains("must give a single"), "{e}");
+    )
+    .unwrap();
 }
 
 #[test]
@@ -573,14 +572,9 @@ fn branch_any_wrap_ending_typed_builds() {
 }
 
 #[test]
-fn branch_any_wrap_without_converter_is_rejected() {
+fn branch_any_wrap_without_converter_builds() {
     let _g = lock_mu();
-    let e = err(Engine::build_branch(
-        &inbound_leg(&["srcstream", "anywrap"]),
-        &reg(),
-        bcx,
-    ));
-    assert!(e.contains("must give a single"), "{e}");
+    Engine::build_branch(&inbound_leg(&["srcstream", "anywrap"]), &reg(), bcx).unwrap();
 }
 
 // --- runtime: one Any layer, both worlds ---------------------------------

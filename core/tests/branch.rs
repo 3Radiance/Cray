@@ -9,7 +9,7 @@ use cray_core::*;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::Mutex;
-use tokio::io::duplex;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
 static TEST_MU: Mutex<()> = Mutex::new(());
 
@@ -125,6 +125,56 @@ impl Layer for Needy {
     }
 }
 
+struct AnyWrap;
+impl Layer for AnyWrap {
+    fn ports(&self) -> Ports {
+        Ports::WRAP_ANY
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            match i {
+                Input::Stream(s) => Ok(Output::Stream(s)),
+                Input::Datagram(d) => Ok(Output::Datagram(d)),
+                Input::None => anyhow::bail!("anywrap: no input"),
+            }
+        })
+    }
+}
+
+static LAZY_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct LazyWrapLog;
+impl Layer for LazyWrapLog {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            LAZY_LOG.lock().unwrap().push("wrap".to_string());
+            Ok(Output::Stream(i.stream()?))
+        })
+    }
+}
+
+struct LazyDropOwn;
+impl Layer for LazyDropOwn {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn call<'a>(&'a self, i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            LAZY_LOG.lock().unwrap().push("drop".to_string());
+            drop(i);
+            let (a, mut b) = duplex(64);
+            tokio::spawn(async move {
+                let _ = b.write_all(b"own-branch").await;
+                let _ = b.shutdown().await;
+            });
+            Ok(Output::Stream(Box::pin(a)))
+        })
+    }
+}
+
 fn b<L: Layer>(l: L) -> Result<Box<dyn Layer>> {
     Ok(Box::new(l))
 }
@@ -139,6 +189,9 @@ fn reg() -> Registry {
     r.add("needy", |_, _| b(Needy));
     r.add("putsecret", |_, _| b(PutSecret));
     r.add("checksecret", |_, _| b(CheckSecret));
+    r.add("anywrap", |_, _| b(AnyWrap));
+    r.add("lazywrap", |_, _| b(LazyWrapLog));
+    r.add("lazydrop", |_, _| b(LazyDropOwn));
     r
 }
 
@@ -195,6 +248,23 @@ fn bcx(side: Side) -> BuildCx {
 fn dummy_stream() -> Input {
     let (a, _b) = duplex(64);
     Input::Stream(Box::pin(a))
+}
+
+fn stream_with(payload: &'static [u8]) -> Input {
+    let (a, mut b) = duplex(64);
+    tokio::spawn(async move {
+        let _ = b.write_all(payload).await;
+        let _ = b.shutdown().await;
+    });
+    Input::Stream(Box::pin(a))
+}
+
+fn dgram_with(payload: &'static [u8]) -> Input {
+    let (a, mut b) = DatagramDuplex::new(8);
+    tokio::spawn(async move {
+        let _ = b.send(payload).await;
+    });
+    Input::Datagram(Box::pin(a))
 }
 
 #[test]
@@ -389,4 +459,56 @@ async fn branch_apply_out_on_inbound_bails() {
         Ok(_) => panic!("apply_out on inbound branch must bail"),
         Err(e) => assert!(format!("{e:#}").contains("apply_out"), "{e:#}"),
     }
+}
+
+// --- lazy outbound branch --------------------------------------------------
+
+#[tokio::test]
+async fn lazy_outbound_branch_any_wrap_stream_uses_input_world() {
+    let _g = lock_mu();
+    let eng = Engine::build_branch(&outbound_branch(&["anywrap", "anywrap"]), &reg(), bcx).unwrap();
+    let out = eng
+        .apply(&mut Cx::default(), stream_with(b"branch-stream"))
+        .await
+        .expect("Any branch uses the concrete input stream as its world");
+    let mut s = out.stream().expect("stream input");
+    let mut resp = Vec::new();
+    s.read_to_end(&mut resp).await.expect("read payload");
+    assert_eq!(resp, b"branch-stream");
+}
+
+#[tokio::test]
+async fn lazy_outbound_branch_any_wrap_datagram_uses_input_world() {
+    let _g = lock_mu();
+    let eng = Engine::build_branch(&outbound_branch(&["anywrap", "anywrap"]), &reg(), bcx).unwrap();
+    let out = eng
+        .apply_out(&mut Cx::default(), dgram_with(b"branch-dgram"))
+        .await
+        .expect("Any branch uses the concrete input datagram as its world");
+    let mut d = out.datagram().expect("datagram input");
+    let mut buf = [0u8; 64];
+    let n = d.recv(&mut buf).await.expect("recv payload");
+    assert_eq!(&buf[..n], b"branch-dgram");
+}
+
+#[tokio::test]
+async fn lazy_outbound_branch_drop_never_polls_lower_layer() {
+    let _g = lock_mu();
+    LAZY_LOG.lock().unwrap().clear();
+    // Config is top-down: the dropping layer sits above the wrapping one.
+    let eng =
+        Engine::build_branch(&outbound_branch(&["lazydrop", "lazywrap"]), &reg(), bcx).unwrap();
+    let out = eng
+        .apply_out(&mut Cx::default(), dummy_stream())
+        .await
+        .expect("branch");
+    let mut s = out.stream().expect("stream input");
+    let mut resp = Vec::new();
+    s.read_to_end(&mut resp).await.expect("read payload");
+    assert_eq!(resp, b"own-branch");
+    assert_eq!(
+        LAZY_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        vec!["drop".to_string()],
+        "higher branch layer dropped the lazy lower chain unpolled"
+    );
 }

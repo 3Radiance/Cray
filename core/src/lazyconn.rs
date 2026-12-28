@@ -56,15 +56,19 @@ fn build_lazy(
                 chain.entries[i].name,
                 other
             ),
-            None => {
-                let choice = cx.get::<World>().cloned().ok_or_else(|| {
-                    anyhow!("full-Any {} chain: no world descriptor in Cx", label)
-                })?;
-                match choice {
-                    World::Datagram => Port::Datagram,
-                    World::Stream => Port::Stream,
+            None => match &input {
+                Input::Datagram(_) => Port::Datagram,
+                Input::Stream(_) => Port::Stream,
+                _ => {
+                    let choice = cx.get::<World>().cloned().ok_or_else(|| {
+                        anyhow!("full-Any {} chain: no world descriptor in Cx", label)
+                    })?;
+                    match choice {
+                        World::Datagram => Port::Datagram,
+                        World::Stream => Port::Stream,
+                    }
                 }
-            }
+            },
         };
         let fut = async move {
             log_tag!(debug, "LAZY", "calling layer: {}", chain.entries[i].name);

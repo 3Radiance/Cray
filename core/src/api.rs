@@ -32,11 +32,11 @@ pub trait IncomingDgram: Send {
 
 pub type BoxedIncomingDgram = Box<dyn IncomingDgram>;
 
-pub trait AsyncDatagramRead: Send {
+pub trait AsyncDatagramRead {
     fn poll_recv(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>>;
 }
 
-pub trait AsyncDatagramWrite: Send {
+pub trait AsyncDatagramWrite {
     fn poll_send(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<()>>;
     fn poll_flush(&mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Poll::Ready(Ok(()))
@@ -44,10 +44,7 @@ pub trait AsyncDatagramWrite: Send {
 }
 
 pub trait AsyncDatagramReadExt: AsyncDatagramRead {
-    fn recv<'a>(
-        &'a mut self,
-        buf: &'a mut [u8],
-    ) -> impl Future<Output = io::Result<usize>> + Send + 'a
+    fn recv<'a>(&'a mut self, buf: &'a mut [u8]) -> impl Future<Output = io::Result<usize>> + 'a
     where
         Self: Unpin,
     {
@@ -60,7 +57,7 @@ pub trait AsyncDatagramReadExt: AsyncDatagramRead {
 }
 
 pub trait AsyncDatagramWriteExt: AsyncDatagramWrite {
-    fn send<'a>(&'a mut self, buf: &'a [u8]) -> impl Future<Output = io::Result<()>> + Send + 'a
+    fn send<'a>(&'a mut self, buf: &'a [u8]) -> impl Future<Output = io::Result<()>> + 'a
     where
         Self: Unpin,
     {
@@ -70,7 +67,7 @@ pub trait AsyncDatagramWriteExt: AsyncDatagramWrite {
         }
     }
 
-    fn flush<'a>(&'a mut self) -> impl Future<Output = io::Result<()>> + Send + 'a
+    fn flush<'a>(&'a mut self) -> impl Future<Output = io::Result<()>> + 'a
     where
         Self: Unpin,
     {
