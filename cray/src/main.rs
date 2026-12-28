@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use clap::Parser;
 use cray_core::{AppConfig, Cx, Input, Registry, build_chains, log::init_logging, log_tag};
+use cray_layers::{Docs, register_docs};
 
 pub static GITHUB_URL: &str = "https://github.com/3Radiance/Cray";
 
@@ -22,17 +23,21 @@ struct Args {
     #[arg(value_name = "CONFIG")]
     configs: Vec<String>,
 
-    /// List registered layers, or print the embedded doc for one layer
-    /// (`--layers <name>`). Empty value (bare `--layers`) lists names.
-    #[arg(long, value_name = "LAYER", num_args = 0..=1, default_missing_value = "")]
-    layers: Option<String>,
+    /// List registered layer names.
+    #[arg(long)]
+    layers: bool,
 
-    /// Language for `--layers <name>` docs: "eng" (default) or "ru".
+    /// Language for `--docs <name>`: "eng" (default) or "ru".
     #[arg(long, value_name = "LANG", default_value = "eng")]
     lang: String,
 
     #[arg(long)]
     github: bool,
+
+    /// Print the embedded doc for one layer (`--docs <name>`), or list
+    /// documented layers with their languages (bare `--docs`).
+    #[arg(long, value_name = "LAYER", num_args = 0..=1, default_missing_value = "")]
+    docs: Option<String>,
 }
 
 fn print_doc(doc: &str) {
@@ -78,26 +83,35 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    if let Some(name) = &args.layers {
-        let mut reg = Registry::new();
-        cray_layers::register(&mut reg);
+    if let Some(name) = args.docs {
+        let mut docs = Docs::new();
+        register_docs(&mut docs);
         if name.is_empty() {
-            for layer in reg.names() {
-                println!("{layer}");
+            let buf = docs.names_with_langs();
+            for (name, langs) in buf {
+                println!("{}: {}", name, langs.join(","));
             }
             return Ok(());
         }
-        return match cray_layers::layer_docs(name, &args.lang) {
+        return match docs.get(name.as_str(), &args.lang.as_str()) {
             Some(doc) => {
                 print_doc(doc);
                 Ok(())
             }
             None => Err(anyhow::anyhow!(
-                "unknown layer '{name}' for lang '{}' (known: {})",
+                "unknown layer '{name}' for lang '{}' (check name in --layers / --docs)",
                 args.lang,
-                reg.names().join(", ")
             )),
         };
+    }
+
+    if args.layers {
+        let mut reg = Registry::new();
+        cray_layers::register(&mut reg);
+        for layer in reg.names() {
+            println!("{layer}");
+        }
+        return Ok(());
     }
 
     if args.check {
