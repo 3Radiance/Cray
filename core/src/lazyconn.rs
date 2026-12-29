@@ -68,7 +68,13 @@ fn build_lazy(
             },
         };
         let fut = async move {
-            log_tag!(debug, "LAZY", "calling layer: {}", chain.entries[i].name);
+            log_tag!(
+                debug,
+                "LAZY",
+                "{}: calling layer: {}",
+                label,
+                chain.entries[i].name
+            );
             let mut cx = cx.shared();
             let result = match with_timeout(
                 &chain.entries[i].name,

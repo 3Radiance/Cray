@@ -113,7 +113,7 @@ impl Forwarder {
         let (msg, domain, qtype) = match parse_query(bytes) {
             Ok(parsed) => parsed,
             Err(e) => {
-                log_tag!(warn, "Forwarder", "bad DNS query dropped: {e:#}");
+                log_tag!(warn, "FORWARDER", "bad DNS query dropped: {e:#}");
                 return Vec::new();
             }
         };
@@ -121,7 +121,7 @@ impl Forwarder {
         let mode = match get_domain_mode() {
             Ok(mode) => *mode,
             Err(e) => {
-                log_tag!(error, "Forwarder", "domain mode unavailable: {e:#}");
+                log_tag!(error, "FORWARDER", "domain mode unavailable: {e:#}");
                 return nxdomain_response(&msg);
             }
         };

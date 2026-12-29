@@ -395,7 +395,7 @@ RUST_LOG=info ./cray --config server.toml
 RUST_LOG=info,TLS=debug,FRAG=trace ./cray --config client.toml
 ```
 
-Теги (по одному на слой, плюс ядерные теги): `MAIN`, `CHAIN`, `BRANCH`, `DIALER`, `TCP`, `UNIX`, `UDP`, `UOL`, `TUN`, `HTTP-PROXY`, `TLS`, `CERT`, `H2`, `XH2`, `UUID`, `PIPE`, `ROUTER`, `DISPATCH`, `JITTER`, `FRAG`, `PAD`, `AUTH`. Жизненный цикл и access-лог (слушаем, принятые соединения, дозвоны, цели апстрима, пересадки в ноги) идут в `info`; подробности по каждому соединению остаются на `debug` и `trace`.
+Теги (по одному на слой, плюс ядерные теги): `MAIN`, `CHAIN`, `BRANCH`, `DIALER`, `LAZY`, `TCP`, `UNIX`, `UDP`, `UOL`, `TUN`, `HTTP-PROXY`, `TLS`, `CERT`, `H2`, `XH2`, `UUID`, `PIPE`, `ROUTER`, `DISPATCH`, `DNS`, `FORWARDER`, `JITTER`, `FRAG`, `PAD`, `AUTH`. Жизненный цикл и access-лог (слушаем, принятые соединения, дозвоны, цели апстрима, пересадки в ноги) идут в `info`; подробности по каждому соединению остаются на `debug` и `trace`.
 
 ---
 

@@ -395,7 +395,7 @@ RUST_LOG=info ./cray --config server.toml
 RUST_LOG=info,TLS=debug,FRAG=trace ./cray --config client.toml
 ```
 
-Tags (one per layer, plus core tags): `MAIN`, `CHAIN`, `BRANCH`, `DIALER`, `TCP`, `UNIX`, `UDP`, `UOL`, `TUN`, `HTTP-PROXY`, `TLS`, `CERT`, `H2`, `XH2`, `UUID`, `PIPE`, `ROUTER`, `DISPATCH`, `JITTER`, `FRAG`, `PAD`, `AUTH`. Lifecycle and the access log (listening, accepted connections, dials, upstream targets, leg handoffs) go to `info`; per-connection details stay at `debug` and `trace`.
+Tags (one per layer, plus core tags): `MAIN`, `CHAIN`, `BRANCH`, `DIALER`, `LAZY`, `TCP`, `UNIX`, `UDP`, `UOL`, `TUN`, `HTTP-PROXY`, `TLS`, `CERT`, `H2`, `XH2`, `UUID`, `PIPE`, `ROUTER`, `DISPATCH`, `DNS`, `FORWARDER`, `JITTER`, `FRAG`, `PAD`, `AUTH`. Lifecycle and the access log (listening, accepted connections, dials, upstream targets, leg handoffs) go to `info`; per-connection details stay at `debug` and `trace`.
 
 ---
 
