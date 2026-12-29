@@ -1,5 +1,5 @@
 use crate::dns::{LookupTarget, lookup_host, register_domain, strip_host_port};
-use crate::tcp::{get_protect, setup_protect};
+use crate::source::tcp::{get_protect, setup_protect};
 use crate::{submit_docs, submit_layer};
 use anyhow::{Context, Result, anyhow, bail};
 use cray_core::log_tag;
@@ -12,8 +12,12 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 submit_layer!("udp", build);
-submit_docs!("udp", "eng", include_str!("../../docs/eng/udp.md"));
-submit_docs!("udp", "ru", include_str!("../../docs/ru/udp.md"));
+submit_docs!(
+    "udp",
+    "eng",
+    include_str!("../../../docs/eng/source/udp.md")
+);
+submit_docs!("udp", "ru", include_str!("../../../docs/ru/source/udp.md"));
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

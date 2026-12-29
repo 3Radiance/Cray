@@ -35,13 +35,9 @@ pub mod profiles;
 pub mod protocol;
 pub mod proxy;
 pub mod router;
-pub mod tcp;
+pub mod source;
 pub mod transport;
-pub mod tun;
-pub mod udp;
-pub mod unix;
 pub mod wrappers;
-
 pub struct LayerEntry {
     pub name: &'static str,
     pub factory: Factory,

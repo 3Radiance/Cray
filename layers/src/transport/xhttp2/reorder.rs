@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use cray_core::BoundedMap;
+use cray_core::bounded::BoundedMap;
 
 pub struct Reorder {
     next: u64,

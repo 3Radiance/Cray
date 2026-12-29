@@ -19,7 +19,7 @@
 
 #[cfg(test)]
 mod tests {
-    use cray_core::BoundedDashMap;
+    use cray_core::bounded::BoundedDashMap;
     use cray_layers::transport::xhttp2::server::{PairEntry, Session, gc_iteration};
     use std::sync::Arc;
     use std::sync::atomic::Ordering;

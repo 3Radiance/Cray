@@ -77,13 +77,13 @@ async fn tcp_domain_without_resolver_initialized_dials_via_system() {
     let params: toml::Table = format!("addr = \"localhost:{}\"", echo.port())
         .parse()
         .unwrap();
-    let layer = cray_layers::tcp::build(&params, &bcx(Side::Outbound)).unwrap();
+    let layer = cray_layers::source::tcp::build(&params, &bcx(Side::Outbound)).unwrap();
     let got = dial_and_ping(layer, b"ping-tcp-noinit").await;
     assert_eq!(got, b"ping-tcp-noinit");
 
     // IP-literal form: same, through the IpAddr variant.
     let params: toml::Table = format!("addr = \"{echo}\"").parse().unwrap();
-    let layer = cray_layers::tcp::build(&params, &bcx(Side::Outbound)).unwrap();
+    let layer = cray_layers::source::tcp::build(&params, &bcx(Side::Outbound)).unwrap();
     let got = dial_and_ping(layer, b"ping-tcp-ip").await;
     assert_eq!(got, b"ping-tcp-ip");
 }

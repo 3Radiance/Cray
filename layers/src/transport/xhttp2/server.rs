@@ -5,7 +5,7 @@ use crate::profiles::{HeaderProfile, Xh2HeadersConfig, get_xh2_headers};
 use crate::transport::chunk::ChunkStream;
 use anyhow::{Result, anyhow};
 use bytes::{Bytes, BytesMut};
-use cray_core::{BoundedDashMap, BoxedIncomingStream, BoxedStream, log_tag};
+use cray_core::{BoxedIncomingStream, BoxedStream, bounded::BoundedDashMap, log_tag};
 use http::Request;
 use http::{HeaderMap, Method, Response};
 use http2::{RecvStream, server::SendResponse};

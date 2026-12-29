@@ -54,8 +54,8 @@
 | **Функция `build()`** | Фабрика, которая парсит конфигурацию и создаёт слой |
 
 Настоящие слои живут в `layers/src`, сгруппированы по типу:
-`transport/`, `proxy/`, `protocol/`, `wrappers/`, плюс `tcp.rs`, `unix.rs`,
-`udp.rs`, `tun.rs`, `dispatch.rs`, `router.rs` в корне крейта.
+`transport/`, `proxy/`, `protocol/`, `wrappers/`, `bridge/`, `source/` (`tcp.rs`,
+`unix.rs`, `udp.rs`, `tun.rs`), плюс `dispatch.rs` и `router.rs` в корне крейта.
 
 ## Пошаговый разбор: слой `fragment`
 
@@ -449,7 +449,7 @@ fn requires(&self) -> Vec<Key> {
 }
 ```
 
-(из `layers/src/tcp.rs` — настоящий код)
+(из `layers/src/source/tcp.rs` — настоящий код)
 
 Проверяйте конфигурацию с учётом стороны в `build()`:
 

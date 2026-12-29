@@ -221,7 +221,7 @@ async fn echo_server() -> std::net::SocketAddr {
 #[test]
 fn inbound_requires_addr() {
     let params: toml::Table = "".parse().unwrap();
-    let e = cray_layers::udp::build(&params, &bcx(Side::Inbound))
+    let e = cray_layers::source::udp::build(&params, &bcx(Side::Inbound))
         .err()
         .map(|e| format!("{e:#}"))
         .expect("expected a build error");
@@ -231,9 +231,9 @@ fn inbound_requires_addr() {
 #[test]
 fn outbound_without_addr_requires_connect_request() {
     let params: toml::Table = "".parse().unwrap();
-    let layer = cray_layers::udp::build(&params, &bcx(Side::Outbound)).unwrap();
+    let layer = cray_layers::source::udp::build(&params, &bcx(Side::Outbound)).unwrap();
     assert!(!layer.requires().is_empty());
-    let inbound = cray_layers::udp::build(&params, &bcx(Side::Inbound));
+    let inbound = cray_layers::source::udp::build(&params, &bcx(Side::Inbound));
     assert!(inbound.is_err());
 }
 
@@ -298,7 +298,7 @@ async fn outbound_domain_without_resolver_initialized_dials_via_system() {
     let params: toml::Table = format!("addr = \"localhost:{}\"", echo_addr.port())
         .parse()
         .unwrap();
-    let layer = cray_layers::udp::build(&params, &bcx(Side::Outbound)).unwrap();
+    let layer = cray_layers::source::udp::build(&params, &bcx(Side::Outbound)).unwrap();
     let mut cx = Cx::default();
     match layer.call(Input::None, &mut cx).await.unwrap() {
         Output::Datagram(mut s) => {
@@ -321,7 +321,7 @@ async fn outbound_domain_without_resolver_initialized_dials_via_system() {
 async fn outbound_dials_fixed_addr_and_echoes() {
     let echo = echo_server().await;
     let params: toml::Table = format!("addr = \"{echo}\"").parse().unwrap();
-    let layer = cray_layers::udp::build(&params, &bcx(Side::Outbound)).unwrap();
+    let layer = cray_layers::source::udp::build(&params, &bcx(Side::Outbound)).unwrap();
     let mut dgram = match layer.call(Input::None, &mut Cx::default()).await.unwrap() {
         Output::Datagram(d) => d,
         other => panic!(
@@ -343,7 +343,7 @@ async fn outbound_dials_fixed_addr_and_echoes() {
 async fn outbound_uses_connect_request_without_fixed_addr() {
     let echo = echo_server().await;
     let params: toml::Table = "".parse().unwrap();
-    let layer = cray_layers::udp::build(&params, &bcx(Side::Outbound)).unwrap();
+    let layer = cray_layers::source::udp::build(&params, &bcx(Side::Outbound)).unwrap();
     let mut cx = Cx::default();
     cx.put(ConnectRequest {
         addr: echo.ip().to_string(),

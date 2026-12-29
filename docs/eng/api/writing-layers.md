@@ -53,8 +53,8 @@ Every layer consists of **three parts**:
 | **`build()` function** | Factory that parses config and constructs the layer |
 
 All real layers live in `layers/src`, grouped by kind:
-`transport/`, `proxy/`, `protocol/`, `wrappers/`, plus `tcp.rs`, `unix.rs`,
-`udp.rs`, `tun.rs`, `dispatch.rs`, `router.rs` at the crate root.
+`transport/`, `proxy/`, `protocol/`, `wrappers/`, `bridge/`, `source/` (`tcp.rs`,
+`unix.rs`, `udp.rs`, `tun.rs`), plus `dispatch.rs` and `router.rs` at the crate root.
 
 ## Step-by-step: the `fragment` layer
 
@@ -469,7 +469,7 @@ fn requires(&self) -> Vec<Key> {
 }
 ```
 
-(from `layers/src/tcp.rs` — real code)
+(from `layers/src/source/tcp.rs` — real code)
 
 Validate config against the side in `build()`:
 

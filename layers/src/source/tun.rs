@@ -12,8 +12,12 @@ use tokio_tun::TunQueue;
 use crate::{submit_docs, submit_layer};
 
 submit_layer!("tun", build);
-submit_docs!("tun", "eng", include_str!("../../docs/eng/tun.md"));
-submit_docs!("tun", "ru", include_str!("../../docs/ru/tun.md"));
+submit_docs!(
+    "tun",
+    "eng",
+    include_str!("../../../docs/eng/source/tun.md")
+);
+submit_docs!("tun", "ru", include_str!("../../../docs/ru/source/tun.md"));
 
 pub static TUN_FD: Mutex<Option<OwnedFd>> = Mutex::new(None);
 
