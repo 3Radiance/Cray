@@ -6,7 +6,7 @@ use cray_core::{
     Side, World, key, log_tag,
 };
 use serde::Deserialize;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use crate::{submit_docs, submit_layer};
 
@@ -80,7 +80,6 @@ impl Layer for Uuid {
                     let stream: BoxedStream = input.stream()?;
                     let dialer = cx
                         .get::<Dialer>()
-                        .cloned()
                         .ok_or_else(|| anyhow!("no Dialer in Cx"))?;
 
                     self.server(stream, dialer, cx).await?;
@@ -88,13 +87,11 @@ impl Layer for Uuid {
                 }
                 Side::Outbound => {
                     let stream: BoxedStream = input.stream()?;
-                    let dialer: Dialer = cx
+                    let dialer = cx
                         .get::<Dialer>()
-                        .cloned()
                         .ok_or_else(|| anyhow!("no Dialer in Cx"))?;
                     let t = cx
                         .get::<ConnectRequest>()
-                        .cloned()
                         .ok_or_else(|| anyhow!("no ConnectRequest in Cx"))?;
                     let wire = dialer.dial_to(cx).await?.stream()?;
 
@@ -112,7 +109,7 @@ impl Uuid {
         &self,
         plain: BoxedStream,
         mut wire: BoxedStream,
-        t: ConnectRequest,
+        t: Arc<ConnectRequest>,
     ) -> Result<()> {
         log_tag!(
             info,
@@ -136,7 +133,7 @@ impl Uuid {
     async fn server<'a>(
         &self,
         mut wire: BoxedStream,
-        dialer: Dialer,
+        dialer: Arc<Dialer>,
         cx: &'a mut Cx,
     ) -> Result<()> {
         log_tag!(info, "UUID", "Server UUID relay started");

@@ -254,7 +254,6 @@ impl Layer for StageStream {
             up.read_to_end(&mut buf).await?;
             let dialer = cx
                 .get::<Dialer>()
-                .cloned()
                 .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
             let mut down = dialer.dial_to(cx).await?.stream()?;
             down.write_all(&buf).await?;
@@ -283,7 +282,6 @@ impl Layer for StageDgram {
             msg.extend_from_slice(b"|staged");
             let dialer = cx
                 .get::<Dialer>()
-                .cloned()
                 .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
             let mut down = dialer.dial_to(cx).await?.datagram()?;
             down.send(&msg).await?;

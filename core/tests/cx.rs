@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use cray_core::{Cx, Key, key};
 
 #[test]
 fn put_get_roundtrip() {
     let mut cx = Cx::default();
     cx.put(42u32);
-    assert_eq!(cx.get::<u32>(), Some(&42u32));
+    assert_eq!(cx.get::<u32>(), Some(Arc::new(42u32)));
 }
 
 #[test]
@@ -18,7 +20,7 @@ fn put_overwrites_same_type() {
     let mut cx = Cx::default();
     cx.put(1u32);
     cx.put(2u32);
-    assert_eq!(cx.get::<u32>(), Some(&2u32));
+    assert_eq!(cx.get::<u32>(), Some(Arc::new(2u32)));
 }
 
 #[test]
@@ -26,8 +28,8 @@ fn different_types_do_not_collide() {
     let mut cx = Cx::default();
     cx.put(42u32);
     cx.put("hello".to_string());
-    assert_eq!(cx.get::<u32>(), Some(&42u32));
-    assert_eq!(cx.get::<String>(), Some(&"hello".to_string()));
+    assert_eq!(cx.get::<u32>(), Some(Arc::new(42u32)));
+    assert_eq!(cx.get::<String>(), Some(Arc::new("hello".to_string())));
 }
 
 #[test]
@@ -36,7 +38,7 @@ fn named_roundtrip() {
     cx.put_named::<String>("tls.sni", "example.com".to_string());
     assert_eq!(
         cx.get_named::<String>("tls.sni"),
-        Some(&"example.com".to_string())
+        Some(Arc::new("example.com".to_string()))
     );
     // wrong name → miss, even for the same type
     assert_eq!(cx.get_named::<String>("other"), None);
@@ -49,10 +51,10 @@ fn named_and_unnamed_slots_are_distinct() {
     cx.put_named::<String>("tls.sni", "example.com".to_string());
 
     // same T, different slots: neither shadows the other
-    assert_eq!(cx.get::<String>(), Some(&"plain".to_string()));
+    assert_eq!(cx.get::<String>(), Some(Arc::new("plain".to_string())));
     assert_eq!(
         cx.get_named::<String>("tls.sni"),
-        Some(&"example.com".to_string())
+        Some(Arc::new("example.com".to_string()))
     );
 }
 
@@ -64,11 +66,11 @@ fn two_names_same_type_coexist() {
 
     assert_eq!(
         cx.get_named::<String>("tls.sni"),
-        Some(&"example.com".to_string())
+        Some(Arc::new("example.com".to_string()))
     );
     assert_eq!(
         cx.get_named::<String>("http.host"),
-        Some(&"example.org".to_string())
+        Some(Arc::new("example.org".to_string()))
     );
 }
 
@@ -79,7 +81,7 @@ fn unnamed_slot_is_type_name_slot() {
     cx.put(7u32);
     assert_eq!(
         cx.get_named::<u32>(std::any::type_name::<u32>()),
-        Some(&7u32)
+        Some(Arc::new(7u32))
     );
 }
 

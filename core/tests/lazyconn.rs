@@ -807,3 +807,39 @@ async fn lazy_chain_mid_drop_keeps_only_executed_cx() {
         "caller Cx keeps stamps from executed layers only"
     );
 }
+
+struct SeqCxIo;
+impl Layer for SeqCxIo {
+    fn ports(&self) -> Ports {
+        Ports::WRAP
+    }
+    fn call<'a>(&'a self, i: Input, cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
+        Box::pin(async move {
+            cx_seen_push("2", cx);
+            let mut s = i.stream()?;
+            s.write_all(b"hi").await?;
+            Ok(Output::Stream(s))
+        })
+    }
+}
+
+#[tokio::test]
+async fn lazy_cx_survives_io_inside_call() {
+    let _g = SEQ_LOCK.lock().await;
+    CX_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let mut cx = Cx::default();
+    cx.put(Stamp("X".to_string()));
+    run_lazy(
+        vec![
+            mk_entry("src", Box::new(SeqCxSrc)),
+            mk_entry("io", Box::new(SeqCxIo)),
+        ],
+        &mut cx,
+    )
+    .await
+    .expect("dial");
+    assert_eq!(
+        cx.get::<Stamp>().map(|s| s.0.clone()),
+        Some("X21".to_string())
+    );
+}

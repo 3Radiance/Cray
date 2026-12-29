@@ -1,4 +1,5 @@
 use cray_core::*;
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use tokio::time::{Duration, timeout};
 
@@ -29,7 +30,9 @@ fn outbound_layer(addr: &str) -> Box<dyn Layer> {
 
 /// Feed one complete request head (+ optional trailing bytes, in a
 /// single write) through the inbound layer on a duplex pair.
-async fn inbound(request: &[u8]) -> anyhow::Result<(ConnectRequest, BoxedStream, DuplexStream)> {
+async fn inbound(
+    request: &[u8],
+) -> anyhow::Result<(Arc<ConnectRequest>, BoxedStream, DuplexStream)> {
     let (mut peer, sock) = duplex(65536);
     peer.write_all(request).await?;
 
@@ -39,7 +42,6 @@ async fn inbound(request: &[u8]) -> anyhow::Result<(ConnectRequest, BoxedStream,
         .await?;
     let cr = cx
         .get::<ConnectRequest>()
-        .cloned()
         .expect("inbound http-proxy must put ConnectRequest in Cx");
     let stream = match out {
         Output::Stream(s) => s,

@@ -39,12 +39,12 @@ impl Layer for Router {
             match self.side {
                 Side::Inbound => {
                     let eng = self.eng.clone();
-                    let dialer: &Dialer = cx
+                    let dialer = cx
                         .get::<Dialer>()
                         .ok_or_else(|| anyhow!("no Dialer in Cx"))?;
 
                     let inp = input;
-                    let mut cx = cx.clone();
+                    let mut cx = cx.fork();
                     let dial = dialer.clone();
                     cx.put(dial);
                     log_tag!(info, "ROUTER", "Handing stream to leg '{}'", self.tag);
@@ -60,7 +60,7 @@ impl Layer for Router {
                     let eng = self.eng.clone();
                     let (a, b) = tokio::io::duplex(32 * 1024);
                     let inp = Input::Stream(Box::pin(b));
-                    let cx = cx.clone();
+                    let cx = cx.fork();
                     log_tag!(info, "ROUTER", "Spawning leg '{}' for dial", self.tag);
                     tokio::spawn(async move {
                         if let Err(e) = eng.run(inp, &cx).await {

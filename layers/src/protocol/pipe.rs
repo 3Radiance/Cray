@@ -38,7 +38,6 @@ impl Layer for Pipe {
             let client = input.stream()?;
             let dialer = cx
                 .get::<Dialer>()
-                .cloned()
                 .ok_or_else(|| anyhow!("Dialer dont have"))?;
             log_tag!(info, "PIPE", "Piping");
             let stream = dialer.dial_to(cx).await?;

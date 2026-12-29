@@ -379,7 +379,7 @@ impl Engine {
     }
 
     pub async fn run(self: Arc<Self>, input: Input, cx: &Cx) -> Result<()> {
-        drive(self, 0, input, cx.clone()).await
+        drive(self, 0, input, cx.shared()).await
     }
 }
 
@@ -543,7 +543,7 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
                     other => other,
                 };
                 let (a, dialer_p) = pipe(pipe_kind)?;
-                let mut c = cx.clone();
+                let mut c = cx.fork();
                 c.put(dialer_p);
                 let inp = std::mem::replace(&mut input, a);
                 let st = st.clone();
@@ -577,7 +577,7 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
             Output::Stream(s) => drive(eng, i + 1, Input::Stream(s), cx).await,
             Output::Streams(mut inc) => {
                 while let Some(s) = inc.accept().await {
-                    let (eng, cx) = (eng.clone(), cx.clone());
+                    let (eng, cx) = (eng.clone(), cx.fork());
                     tokio::spawn(async move {
                         if let Err(err) = drive(eng, i + 1, Input::Stream(s), cx).await {
                             log_tag!(error, "CHAIN", "connection: {:#}", err);
@@ -589,7 +589,7 @@ fn drive(eng: Arc<Engine>, i: usize, input: Input, mut cx: Cx) -> BoxFuture<'sta
             Output::Datagram(s) => drive(eng, i + 1, Input::Datagram(s), cx).await,
             Output::Datagrams(mut inc) => {
                 while let Some(s) = inc.accept().await {
-                    let (eng, cx) = (eng.clone(), cx.clone());
+                    let (eng, cx) = (eng.clone(), cx.fork());
                     tokio::spawn(async move {
                         if let Err(err) = drive(eng, i + 1, Input::Datagram(s), cx).await {
                             log_tag!(error, "CHAIN", "connection: {:#}", err);

@@ -29,7 +29,7 @@ impl Dialer {
             Dialer::Chain(chain) => lazy_chain(chain.clone(), cx, None, "DIALER").await,
             Dialer::Stage { below, stage } => {
                 let (a, b) = tokio::io::duplex(32 * 1024);
-                let mut cx = cx.clone();
+                let mut cx = cx.fork();
                 cx.put((**below).clone());
                 let st = stage.clone();
                 tokio::spawn(async move {
@@ -51,7 +51,7 @@ impl Dialer {
 
             Dialer::DgramStage { below, stage } => {
                 let (a, b) = DatagramDuplex::new(64);
-                let mut cx = cx.clone();
+                let mut cx = cx.fork();
                 cx.put((**below).clone());
                 let st = stage.clone();
                 tokio::spawn(async move {

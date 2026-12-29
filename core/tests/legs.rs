@@ -129,7 +129,6 @@ impl Layer for DgramRelay {
             let n = rb.filled().len();
             let dialer = cx
                 .get::<Dialer>()
-                .cloned()
                 .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
             cx.put(ConnectRequest {
                 addr: "stage-pipe".into(),
@@ -209,7 +208,6 @@ impl Layer for StreamPipeTerm {
             let _up = i.stream()?;
             let dialer = cx
                 .get::<Dialer>()
-                .cloned()
                 .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
             cx.put(ConnectRequest {
                 addr: "example.com".into(),
@@ -311,7 +309,6 @@ impl Layer for DgramPipeTerm {
             let _up = i.datagram()?;
             let dialer = cx
                 .get::<Dialer>()
-                .cloned()
                 .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
             cx.put(ConnectRequest {
                 addr: "example.com".into(),

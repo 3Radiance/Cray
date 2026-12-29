@@ -78,7 +78,7 @@ impl Layer for Term {
             let mut buf = Vec::new();
             s.read_to_end(&mut buf).await?;
 
-            let dialer = cx.get::<Dialer>().cloned().expect("dialer in cx");
+            let dialer = cx.get::<Dialer>().expect("dialer in cx");
             cx.put(ConnectRequest {
                 addr: "example.com".into(),
                 port: 443,
@@ -146,7 +146,7 @@ impl Layer for LazyTerm {
             let mut buf = Vec::new();
             s.read_to_end(&mut buf).await?;
 
-            let dialer = cx.get::<Dialer>().cloned().expect("dialer in cx");
+            let dialer = cx.get::<Dialer>().expect("dialer in cx");
             cx.put(ConnectRequest {
                 addr: "lazy.example".into(),
                 port: 443,
@@ -182,7 +182,7 @@ impl Layer for Prox {
             let mut req = Vec::new();
             up.read_to_end(&mut req).await?;
 
-            let dialer = cx.get::<Dialer>().cloned().expect("dialer in cx");
+            let dialer = cx.get::<Dialer>().expect("dialer in cx");
             cx.put(ConnectRequest {
                 addr: "example.com".into(),
                 port: 443,
@@ -213,7 +213,7 @@ impl Layer for Relay {
             let mut buf = Vec::new();
             up.read_to_end(&mut buf).await?;
 
-            let dialer = cx.get::<Dialer>().cloned().expect("dialer in cx");
+            let dialer = cx.get::<Dialer>().expect("dialer in cx");
             cx.put(ConnectRequest {
                 addr: "stage-pipe".into(),
                 port: 0,

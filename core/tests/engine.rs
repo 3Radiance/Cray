@@ -86,7 +86,7 @@ impl Layer for Term {
             let mut buf = Vec::new();
             s.read_to_end(&mut buf).await?;
 
-            let dialer = cx.get::<Dialer>().cloned().expect("dialer in cx");
+            let dialer = cx.get::<Dialer>().expect("dialer in cx");
             cx.put(ConnectRequest {
                 addr: "example.com".into(),
                 port: 443,

@@ -13,7 +13,7 @@ use crate::engine::with_timeout;
 use crate::log_tag;
 use anyhow::{anyhow, bail};
 use std::future::poll_fn;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub async fn lazy_chain<'a>(
     chain: Arc<Chain>,
@@ -21,7 +21,7 @@ pub async fn lazy_chain<'a>(
     input: Option<Input>,
     label: &'static str,
 ) -> Result<Input> {
-    let (input, cell) = build_lazy(chain, cx, input, label)?;
+    let input = build_lazy(chain, cx, input, label)?;
     let mut lazy = input;
     let flushed = {
         match &mut lazy {
@@ -30,7 +30,6 @@ pub async fn lazy_chain<'a>(
             _ => unreachable!(),
         }
     };
-    write_back(cx, &cell);
     flushed?;
     Ok(lazy)
 }
@@ -40,13 +39,11 @@ fn build_lazy(
     cx: &Cx,
     input: Option<Input>,
     label: &'static str,
-) -> Result<(Input, Arc<Mutex<Option<Cx>>>)> {
-    let cell: Arc<Mutex<Option<Cx>>> = Arc::new(Mutex::new(None));
+) -> Result<Input> {
     let mut input = input.unwrap_or(Input::None);
     for i in 0..chain.entries.len() {
         let chain = chain.clone();
-        let cell = cell.clone();
-        let captured = cx.clone();
+        let cx = cx.shared();
         let know = match at_world(chain.clone(), i)? {
             Some(Port::Stream) => Port::Stream,
             Some(Port::Datagram) => Port::Datagram,
@@ -60,10 +57,10 @@ fn build_lazy(
                 Input::Datagram(_) => Port::Datagram,
                 Input::Stream(_) => Port::Stream,
                 _ => {
-                    let choice = cx.get::<World>().cloned().ok_or_else(|| {
+                    let choice = cx.get::<World>().ok_or_else(|| {
                         anyhow!("full-Any {} chain: no world descriptor in Cx", label)
                     })?;
-                    match choice {
+                    match *choice {
                         World::Datagram => Port::Datagram,
                         World::Stream => Port::Stream,
                     }
@@ -72,7 +69,7 @@ fn build_lazy(
         };
         let fut = async move {
             log_tag!(debug, "LAZY", "calling layer: {}", chain.entries[i].name);
-            let mut cx = cell.lock().unwrap().take().unwrap_or(captured);
+            let mut cx = cx.shared();
             let result = match with_timeout(
                 &chain.entries[i].name,
                 chain.entries[i].timeout,
@@ -90,7 +87,6 @@ fn build_lazy(
                 ),
                 Err(e) => Err(e),
             };
-            *cell.lock().unwrap() = Some(cx);
             result
         };
         input = match know {
@@ -99,13 +95,7 @@ fn build_lazy(
             _ => unreachable!(),
         };
     }
-    Ok((input, cell))
-}
-
-fn write_back(cx: &mut Cx, cell: &Arc<Mutex<Option<Cx>>>) {
-    if let Some(final_cx) = cell.lock().unwrap().take() {
-        *cx = final_cx;
-    }
+    Ok(input)
 }
 
 async fn flush_lazy_dgram(

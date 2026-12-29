@@ -163,7 +163,6 @@ impl Layer for DialTerm {
             let _ = up.read_to_end(&mut tmp).await;
             let dialer = cx
                 .get::<Dialer>()
-                .cloned()
                 .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
             // outbound udp has a fixed addr: no target to pass.
             let mut d = dialer

@@ -113,7 +113,6 @@ impl Layer for LegTerm {
             s.read_to_end(&mut buf).await?;
             let dialer = cx
                 .get::<Dialer>()
-                .cloned()
                 .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
             cx.put(ConnectRequest {
                 addr: "example.com".into(),
@@ -152,7 +151,6 @@ impl Layer for OutTerm {
             let mut up = i.stream()?;
             let dialer = cx
                 .get::<Dialer>()
-                .cloned()
                 .ok_or_else(|| anyhow::anyhow!("no Dialer in Cx"))?;
             cx.put(ConnectRequest {
                 addr: "example.com".into(),

@@ -1,7 +1,7 @@
 use std::{
     any::{Any, TypeId},
     collections::HashMap,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,25 +26,45 @@ impl Key {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct Cx {
-    items: HashMap<Key, Arc<dyn Any + Send + Sync>>,
+    items: Arc<Mutex<HashMap<Key, Arc<dyn Any + Send + Sync>>>>,
 }
 
 impl Cx {
     pub fn put<T: Any + Send + Sync>(&mut self, v: T) {
-        self.items.insert(key::<T>(), Arc::new(v));
+        let mut map = self.items.lock().unwrap();
+        map.insert(key::<T>(), Arc::new(v));
     }
 
-    pub fn get<T: Any + Send + Sync>(&self) -> Option<&T> {
-        self.items.get(&key::<T>())?.downcast_ref::<T>()
+    pub fn get<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let map = self.items.lock().unwrap();
+        map.get(&key::<T>())?.clone().downcast::<T>().ok()
     }
 
     pub fn put_named<T: Any + Send + Sync>(&mut self, name: &'static str, v: T) {
-        self.items.insert(Key::named::<T>(name), Arc::new(v));
+        let mut map = self.items.lock().unwrap();
+        map.insert(Key::named::<T>(name), Arc::new(v));
     }
 
-    pub fn get_named<T: Any + Send + Sync>(&self, name: &'static str) -> Option<&T> {
-        self.items.get(&Key::named::<T>(name))?.downcast_ref::<T>()
+    pub fn get_named<T: Any + Send + Sync>(&self, name: &'static str) -> Option<Arc<T>> {
+        let map = self.items.lock().unwrap();
+        map.get(&Key::named::<T>(name))?
+            .clone()
+            .downcast::<T>()
+            .ok()
+    }
+
+    pub fn shared(&self) -> Self {
+        Self {
+            items: Arc::clone(&self.items),
+        }
+    }
+
+    pub fn fork(&self) -> Self {
+        let map = self.items.lock().unwrap().clone();
+        Self {
+            items: Arc::new(Mutex::new(map)),
+        }
     }
 }
