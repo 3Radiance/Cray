@@ -2,9 +2,8 @@ use crate::dns::maps::{
     DomainMode, ResolverMode, get_domain_mode, get_resolver_map, get_resolver_mode,
 };
 use anyhow::{Result, anyhow};
+use cray_core::bounded::BoundedDashMap;
 use cray_core::with_timeout;
-use dashmap::DashMap;
-use dashmap::mapref::entry::Entry;
 use std::future::Future;
 use std::future::poll_fn;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -13,6 +12,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::net::lookup_host as lookup_host_tokio;
+use tokio::time::Instant;
 
 pub mod forwarder;
 pub mod maps;
@@ -89,7 +89,13 @@ impl LookupTarget {
 /// Init state for `lookup_host`: no mode set at all (no resolver layer
 /// in the chain) or Chilled with missing pieces -> `None` (caller
 /// degrades to the system resolver); Strict with missing pieces -> Err.
-fn initialized() -> Result<Option<(ResolverMode, DomainMode, Arc<DashMap<DNSReq, DNSRes>>)>> {
+fn initialized() -> Result<
+    Option<(
+        ResolverMode,
+        DomainMode,
+        Arc<BoundedDashMap<DNSReq, DNSRes>>,
+    )>,
+> {
     match get_resolver_mode() {
         Err(_) => Ok(None),
         Ok(mode) if *mode == ResolverMode::Chilled => {
@@ -152,12 +158,13 @@ pub async fn lookup_host(
             return Ok(res);
         }
     } else {
-        match map.entry(record.clone()) {
-            Entry::Vacant(e) => {
-                e.insert(DNSRes::NonResolved { waker: Vec::new() });
-            }
-            Entry::Occupied(_) => {}
-        }
+        let _ = map.insert_if_absent(
+            record.clone(),
+            DNSRes::NonResolved {
+                waker: Vec::new(),
+                since: Instant::now(),
+            },
+        );
     }
 
     let mut inner = Box::pin(ResolveFuture::new(record, map.clone()));
@@ -173,7 +180,7 @@ pub async fn lookup_host(
 async fn lookup_dual_stack(
     host: LookupTarget,
     mode: &ResolverMode,
-    map: &Arc<DashMap<DNSReq, DNSRes>>,
+    map: &Arc<BoundedDashMap<DNSReq, DNSRes>>,
 ) -> Result<(IpAddr, Option<Vec<u8>>)> {
     if host.domain().is_none() {
         let ip = host.ip().expect("Impossible");
@@ -191,7 +198,7 @@ async fn lookup_dual_stack(
     let dual = DomainMode::DualStack;
 
     let pick = |req: &DNSReq,
-                map: &Arc<DashMap<DNSReq, DNSRes>>|
+                map: &Arc<BoundedDashMap<DNSReq, DNSRes>>|
      -> Result<Option<(IpAddr, Option<Vec<u8>>)>> {
         match map.get(req) {
             Some(slot) => check_response(slot.clone(), &dual, false),
@@ -209,12 +216,13 @@ async fn lookup_dual_stack(
     }
 
     for req in &reqs {
-        match map.entry(req.clone()) {
-            Entry::Vacant(e) => {
-                e.insert(DNSRes::NonResolved { waker: Vec::new() });
-            }
-            Entry::Occupied(_) => {}
-        }
+        let _ = map.insert_if_absent(
+            req.clone(),
+            DNSRes::NonResolved {
+                waker: Vec::new(),
+                since: Instant::now(),
+            },
+        );
     }
 
     let fa = ResolveFuture::new(reqs[0].clone(), map.clone());
@@ -241,23 +249,25 @@ pub fn register_domain(addr: &str, ech: bool) -> Result<DNSReq> {
             if !ech && *domain_mode == DomainMode::DualStack {
                 let records = choice_record_dualstack(host, &domain_mode);
                 for record in &records {
-                    match map.entry(record.clone()) {
-                        Entry::Vacant(e) => {
-                            e.insert(DNSRes::NonResolved { waker: Vec::new() });
-                        }
-                        Entry::Occupied(_) => {}
-                    }
+                    let _ = map.insert_if_absent(
+                        record.clone(),
+                        DNSRes::NonResolved {
+                            waker: Vec::new(),
+                            since: Instant::now(),
+                        },
+                    );
                 }
                 return Ok(records.first().unwrap().clone());
             } else {
                 let record = choice_record(host, ech, &domain_mode);
 
-                match map.entry(record.clone()) {
-                    Entry::Vacant(e) => {
-                        e.insert(DNSRes::NonResolved { waker: Vec::new() });
-                    }
-                    Entry::Occupied(_) => {}
-                }
+                let _ = map.insert_if_absent(
+                    record.clone(),
+                    DNSRes::NonResolved {
+                        waker: Vec::new(),
+                        since: Instant::now(),
+                    },
+                );
                 return Ok(record);
             }
         }
@@ -284,7 +294,7 @@ pub fn check_response(
                 return Ok(Some((ip, None)));
             }
         }
-        DNSRes::Incorrect => Ok(None),
+        DNSRes::Incorrect { .. } => Ok(None),
         _ => Ok(None),
     }
 }
@@ -400,11 +410,11 @@ async fn choice_fallback(addr: &str, mode: &ResolverMode) -> Result<(IpAddr, Opt
 
 pub struct ResolveFuture {
     req: DNSReq,
-    map: Arc<DashMap<DNSReq, DNSRes>>,
+    map: Arc<BoundedDashMap<DNSReq, DNSRes>>,
 }
 
 impl ResolveFuture {
-    pub fn new(req: DNSReq, map: Arc<DashMap<DNSReq, DNSRes>>) -> Self {
+    pub fn new(req: DNSReq, map: Arc<BoundedDashMap<DNSReq, DNSRes>>) -> Self {
         Self { req, map }
     }
 }
@@ -417,14 +427,14 @@ impl Future for ResolveFuture {
 
         if let Some(slot) = this.map.get(&this.req) {
             match &*slot {
-                DNSRes::Incorrect => return Poll::Ready(Err(anyhow!("nxdomain"))),
+                DNSRes::Incorrect { .. } => return Poll::Ready(Err(anyhow!("nxdomain"))),
                 DNSRes::NonResolved { .. } => {}
                 record => return Poll::Ready(Ok(record.clone())),
             }
         }
 
         if let Some(mut slot) = this.map.get_mut(&this.req) {
-            if let DNSRes::NonResolved { waker } = &mut *slot {
+            if let DNSRes::NonResolved { waker, .. } = &mut *slot {
                 let cur = cx.waker().clone();
                 if !waker.iter().any(|w| w.will_wake(&cur)) {
                     waker.push(cur);
@@ -433,7 +443,7 @@ impl Future for ResolveFuture {
         }
 
         match this.map.get(&this.req).as_deref() {
-            Some(DNSRes::Incorrect) => return Poll::Ready(Err(anyhow!("nxdomain"))),
+            Some(DNSRes::Incorrect { .. }) => return Poll::Ready(Err(anyhow!("nxdomain"))),
             Some(DNSRes::NonResolved { .. }) => return Poll::Pending,
             Some(record) => Poll::Ready(Ok(record.clone())),
             _ => return Poll::Ready(Err(anyhow!("domain is not in the resolver map"))),

@@ -408,6 +408,45 @@ async fn dash_mt_insert_evict_same_key_keeps_len_exact() {
     assert_eq!(m.len(), 4, "eviction must swap one key, not grow past cap");
 }
 
+#[test]
+fn dash_insert_if_absent_caps_and_never_overwrites() {
+    let m = BoundedDashMap::new(2);
+    assert_eq!(m.insert_if_absent("a", 1), Ok(true));
+    assert_eq!(m.insert_if_absent("a", 99), Ok(false));
+    assert_eq!(m.get(&"a").map(|v| *v), Some(1));
+    assert_eq!(m.len(), 1);
+
+    assert_eq!(m.insert_if_absent("b", 2), Ok(true));
+    assert_eq!(m.insert_if_absent("c", 3), Err(InsertError::Full));
+    assert_eq!(m.len(), 2);
+    assert!(m.get(&"c").is_none());
+
+    assert_eq!(m.remove(&"a").map(|(_, v)| v), Some(1));
+    assert_eq!(m.len(), 1);
+    assert_eq!(m.insert_if_absent("c", 3), Ok(true));
+    assert_eq!(m.len(), 2);
+}
+
+#[test]
+fn dash_insert_if_absent_retain_keeps_len_and_frees_slots() {
+    let m = BoundedDashMap::new(3);
+    for i in 0..3u32 {
+        assert_eq!(m.insert_if_absent(i, i), Ok(true));
+    }
+    assert_eq!(m.insert_if_absent(9, 9), Err(InsertError::Full));
+
+    m.retain(|_, v| *v % 2 == 0);
+    assert_eq!(m.len(), 2);
+    assert_eq!(m.iter().count(), 2);
+    assert!(m.contains_key(&0));
+    assert!(m.contains_key(&2));
+    assert!(!m.contains_key(&1));
+
+    assert_eq!(m.insert_if_absent(9, 9), Ok(true));
+    assert_eq!(m.len(), 3);
+    assert!(m.contains_key(&9));
+}
+
 /// The victim picked for eviction gets deleted by a concurrent `remove`
 /// between the `order` pop and the `map.remove(&old)` check. The evict
 /// loop must skip the dead victim and terminate — neither spin forever

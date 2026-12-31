@@ -1,11 +1,9 @@
-use super::maps::{DNSReq, DNSRes, DomainMode, get_domain_mode, get_resolver_map, init_map};
+use super::maps::{DNSReq, DNSRes, DomainMode, get_domain_mode, get_resolver_map};
 use anyhow::{Context, Result, anyhow};
 use cray_core::{
     AsyncDatagramReadExt, AsyncDatagramWriteExt, BoxFuture, BuildCx, Cx, Input, Layer, Output,
-    Ports, log_tag,
+    Ports, bounded::BoundedDashMap, log_tag,
 };
-use dashmap::DashMap;
-use dashmap::mapref::entry::Entry;
 use hickory_proto::op::{Message, ResponseCode};
 use hickory_proto::rr::RData;
 use hickory_proto::rr::rdata::svcb::{EchConfigList, IpHint, SvcParamKey, SvcParamValue};
@@ -33,14 +31,13 @@ submit_docs!(
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn build(_params: &toml::Table, _bcx: &BuildCx) -> Result<Box<dyn Layer>> {
-    let _ = init_map();
     let map = get_resolver_map()?.clone();
     Ok(Box::new(Forwarder { map }))
 }
 
 #[derive(Clone)]
 struct Forwarder {
-    map: Arc<DashMap<DNSReq, DNSRes>>,
+    map: Arc<BoundedDashMap<DNSReq, DNSRes>>,
 }
 
 impl Layer for Forwarder {
@@ -133,7 +130,7 @@ impl Forwarder {
 
         if let Some(slot) = self.map.get(&req).map(|s| s.clone()) {
             match &slot {
-                DNSRes::Incorrect => return nxdomain_response(&msg),
+                DNSRes::Incorrect { .. } => return nxdomain_response(&msg),
                 DNSRes::NonResolved { .. } => {}
                 resolved => {
                     return build_answer(&msg, resolved, &mode)
@@ -141,12 +138,13 @@ impl Forwarder {
                 }
             }
         } else {
-            match self.map.entry(req.clone()) {
-                Entry::Vacant(e) => {
-                    e.insert(DNSRes::NonResolved { waker: Vec::new() });
-                }
-                Entry::Occupied(_) => {}
-            }
+            let _ = self.map.insert_if_absent(
+                req.clone(),
+                DNSRes::NonResolved {
+                    waker: Vec::new(),
+                    since: Instant::now(),
+                },
+            );
         }
 
         match wait_for_slot(&self.map, &req, WAIT_TIMEOUT).await {
@@ -157,7 +155,7 @@ impl Forwarder {
 }
 
 async fn wait_for_slot(
-    map: &Arc<DashMap<DNSReq, DNSRes>>,
+    map: &Arc<BoundedDashMap<DNSReq, DNSRes>>,
     req: &DNSReq,
     timeout: Duration,
 ) -> Result<DNSRes> {

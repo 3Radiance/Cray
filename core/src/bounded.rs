@@ -1,4 +1,4 @@
-use dashmap::DashMap;
+use dashmap::{DashMap, Entry, iter::Iter};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::hash::Hash;
@@ -9,8 +9,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub enum InsertError {
     Full,
 }
-
-use dashmap::mapref::entry::Entry;
 
 impl fmt::Display for InsertError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -250,6 +248,34 @@ impl<K: Eq + Hash + Clone + Send + Sync, V: Send + Sync> BoundedDashMap<K, V> {
             false
         } else {
             true
+        }
+    }
+
+    pub fn iter(&self) -> Iter<'_, K, V> {
+        self.map.iter()
+    }
+
+    pub fn insert_if_absent(&self, k: K, v: V) -> Result<bool, InsertError> {
+        match self.map.entry(k) {
+            Entry::Occupied(_) => Ok(false),
+            Entry::Vacant(e) => {
+                if self
+                    .len
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                        (n < self.cap).then_some(n + 1)
+                    })
+                    .is_err()
+                {
+                    return Err(InsertError::Full);
+                }
+                let key = e.key().clone();
+                e.insert(v);
+                self.order
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_back(key);
+                Ok(true)
+            }
         }
     }
 }

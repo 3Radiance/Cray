@@ -9,7 +9,7 @@
 | Слой `resolver` (`Ports::INIT`) | **Единственный клиент апстримного DNS**. При сборке инициализирует глобальную карту/моды и спавнит цикл резолвера, который держит один датаграммный эндпоинт через outbound-бранч, указанный в `branch` (send/recv; для DoH бранч начинается с unary HTTP/2, который отдаёт датаграммный эндпоинт), и наполняет карту. |
 | Слой `forwarder` (`Ports::TERMINAL_DGRAM`) | Отдаёт DNS-клиентам ответы из карты. Сам в апстрим не ходит: на миссе регистрирует имя как pending и ждёт, пока резолвер заполнит и разбудит. |
 | `lookup_host()` / `register_domain()` (`layers/src/dns/mod.rs`) | Публичный API для остальных слоёв (`tcp`, `udp`, …), которым нужен IP назначения (и опционально ECH), без разговора на языке wire-формата DNS. |
-| Глобальная карта + моды (`layers/src/dns/maps.rs`) | `DashMap<DNSReq, DNSRes>` плюс два синглтона мод. Инициализируются один раз в `build()` слоя `resolver`. |
+| Глобальная карта + моды (`layers/src/dns/maps.rs`) | `BoundedDashMap<DNSReq, DNSRes>` плюс два синглтона мод. Инициализируются один раз в `build()` слоя `resolver`; ёмкость задаёт `max_record`. |
 
 Что происходит при первом запросе имени:
 
@@ -34,11 +34,11 @@ enum DNSReq {
 }
 
 enum DNSRes {
-    NonResolved { waker: Vec<Waker> },     // pending; резолвер заполнит и разбудит
+    NonResolved { waker: Vec<Waker>, since: Instant }, // pending; резолвер заполнит и разбудит
     Resolved { ip, expires_at },           // ответ A/AAAA
     ResolvedHTTPS { ip4, ip6, ech, expires_at },
     ConstResolved { ip },                  // статичная конфиг-запись, не протухает, не перезапрашивается
-    Incorrect,                             // терминально: NXDOMAIN / непригодный ответ
+    Incorrect { since: Instant },          // NXDOMAIN / непригодный ответ; GC удаляет по unresolved_ttl
 }
 ```
 
@@ -60,8 +60,11 @@ domain_mode = "DualStack"      # OnlyIpv4 | OnlyIpv6 | DualStack
 resolver_mode = "Strict"       # Strict | Chilled
 interval = 1                   # секунды или { secs, nanos }, > 0 (обязательно)
 request_timeout = 2            # секунды или { secs, nanos }, дефолт 5
+gc_interval = 1                # период GC, дефолт 30с
+unresolved_ttl = 2             # TTL для NonResolved/Incorrect, дефолт 2с
+max_record = 1000              # ёмкость bounded-карты, дефолт 1000
 branch = "doh"                 # тег outbound-бранча ниже
-# interval/request_timeout также принимают float или { secs = N, nanos = N }
+# все поля длительности также принимают float или { secs = N, nanos = N }
 
 # Опциональные статичные записи — отдаются вечно и никогда не перезапрашиваются:
 # domains = [
@@ -111,6 +114,9 @@ domain_mode = "DualStack"
 resolver_mode = "Strict"
 interval = 1
 request_timeout = 2
+gc_interval = 1
+unresolved_ttl = 2
+max_record = 1000
 branch = "doh"
 domains = [
   { domain = "dns.google", ip = "8.8.8.8" },
@@ -144,7 +150,8 @@ addr = "dns.google:443"
 
 Поведение цикла резолвера (`start_resolver`):
 
-- раз в `interval` проходит карту: записи `NonResolved` и протухшие `Resolved`/`ResolvedHTTPS` (пере)запрашиваются; `ConstResolved` и `Incorrect` терминальны;
+- раз в `interval` опрашиваются только записи `NonResolved`; `Resolved`, `ResolvedHTTPS`, `ConstResolved` и `Incorrect` цикл резолвера в апстрим не шлёт;
+- отдельная GC-таска раз в `gc_interval` удаляет `Incorrect` и `NonResolved` старше `unresolved_ttl` (будя ожидающие waker'ы), а также `Resolved`/`ResolvedHTTPS` с истёкшим `expires_at`; `ConstResolved` не трогает. После удаления следующий лукап регистрирует свежий `NonResolved`, и резолвер снова идёт в апстрим; записи живут в `BoundedDashMap` с лимитом `max_record`;
 - подключение к апстриму ленивое, держит один датаграммный эндпоинт
   (`send`/`recv`) и реконнектится на следующем тике после любой
   транспортной/парсинг-ошибки (ничто в цикле не паникует — мёртвый цикл

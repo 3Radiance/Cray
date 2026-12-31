@@ -238,7 +238,8 @@ fn prefill() {
             ip: IpAddr::V4(Ipv4Addr::new(93, 184, 215, 14)),
             expires_at: exp,
         },
-    );
+    )
+    .unwrap();
     map.insert(
         DNSReq::AAAA {
             domain: "cached.example.".into(),
@@ -247,7 +248,8 @@ fn prefill() {
             ip: IpAddr::V6(Ipv6Addr::new(0x2606, 0x2800, 0x220, 0, 0, 0, 0, 0x1)),
             expires_at: exp,
         },
-    );
+    )
+    .unwrap();
     map.insert(
         DNSReq::A {
             domain: "const.example.".into(),
@@ -255,7 +257,8 @@ fn prefill() {
         DNSRes::ConstResolved {
             ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 55)),
         },
-    );
+    )
+    .unwrap();
     map.insert(
         DNSReq::HTTPS {
             domain: "secure.example.".into(),
@@ -266,13 +269,17 @@ fn prefill() {
             ech: Some(ECH.to_vec()),
             expires_at: exp,
         },
-    );
+    )
+    .unwrap();
     map.insert(
         DNSReq::A {
             domain: "bad.example.".into(),
         },
-        DNSRes::Incorrect,
-    );
+        DNSRes::Incorrect {
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
 }
 
 fn query_wire(domain: &str, qtype: RecordType) -> Vec<u8> {

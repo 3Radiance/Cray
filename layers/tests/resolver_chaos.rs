@@ -6,6 +6,7 @@
 //! phase, so the chaos counters never race another loop.
 
 use anyhow::Result;
+use cray_core::bounded::BoundedDashMap;
 use cray_core::{
     AppConfig, BoxFuture, BuildCx, Cx, Engine, Input, Layer, Output, Port, Ports, Registry, Side,
 };
@@ -184,7 +185,7 @@ type = "fakedoh"
 }
 
 async fn wait_slot(
-    map: &dashmap::DashMap<DNSReq, DNSRes>,
+    map: &BoundedDashMap<DNSReq, DNSRes>,
     req: &DNSReq,
     what: &str,
     pred: impl Fn(&DNSRes) -> bool,
@@ -207,7 +208,7 @@ fn is_resolved_a(slot: &DNSRes) -> bool {
 
 #[tokio::test]
 async fn start_resolver_survives_bad_upstream() {
-    let _ = init_map();
+    let _ = init_map(10000);
     let map = get_resolver_map().unwrap().clone();
     // 10ms tick, 150ms per-exchange timeout (the SLOW_ONCE phase delays 400ms).
     start_resolver(
@@ -221,7 +222,14 @@ async fn start_resolver_survives_bad_upstream() {
     let req = DNSReq::A {
         domain: "chaos-garbage.example.".into(),
     };
-    map.insert(req.clone(), DNSRes::NonResolved { waker: Vec::new() });
+    map.insert(
+        req.clone(),
+        DNSRes::NonResolved {
+            waker: Vec::new(),
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
     wait_slot(&map, &req, "garbage phase never resolved", is_resolved_a).await;
     assert!(seen() >= 2, "garbage must be retried, seen={}", seen());
     map.remove(&req);
@@ -231,7 +239,14 @@ async fn start_resolver_survives_bad_upstream() {
     let req = DNSReq::A {
         domain: "chaos-wrongid.example.".into(),
     };
-    map.insert(req.clone(), DNSRes::NonResolved { waker: Vec::new() });
+    map.insert(
+        req.clone(),
+        DNSRes::NonResolved {
+            waker: Vec::new(),
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
     wait_slot(&map, &req, "wrong-id phase never resolved", is_resolved_a).await;
     assert!(seen() >= 2, "wrong id must be retried, seen={}", seen());
     map.remove(&req);
@@ -241,7 +256,14 @@ async fn start_resolver_survives_bad_upstream() {
     let req = DNSReq::A {
         domain: "chaos-servfail.example.".into(),
     };
-    map.insert(req.clone(), DNSRes::NonResolved { waker: Vec::new() });
+    map.insert(
+        req.clone(),
+        DNSRes::NonResolved {
+            waker: Vec::new(),
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
     wait_slot(&map, &req, "servfail phase never resolved", is_resolved_a).await;
     assert!(seen() >= 2, "servfail must be retried, seen={}", seen());
     map.remove(&req);
@@ -252,7 +274,14 @@ async fn start_resolver_survives_bad_upstream() {
     let req = DNSReq::A {
         domain: "chaos-slow.example.".into(),
     };
-    map.insert(req.clone(), DNSRes::NonResolved { waker: Vec::new() });
+    map.insert(
+        req.clone(),
+        DNSRes::NonResolved {
+            waker: Vec::new(),
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
     wait_slot(&map, &req, "slow phase never resolved", is_resolved_a).await;
     assert!(seen() >= 2, "slow must be retried, seen={}", seen());
     map.remove(&req);
@@ -263,9 +292,16 @@ async fn start_resolver_survives_bad_upstream() {
     let req = DNSReq::A {
         domain: "chaos-nxdomain.example.".into(),
     };
-    map.insert(req.clone(), DNSRes::NonResolved { waker: Vec::new() });
+    map.insert(
+        req.clone(),
+        DNSRes::NonResolved {
+            waker: Vec::new(),
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
     wait_slot(&map, &req, "nxdomain phase never parked", |s| {
-        matches!(s, DNSRes::Incorrect)
+        matches!(s, DNSRes::Incorrect { .. })
     })
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -278,9 +314,16 @@ async fn start_resolver_survives_bad_upstream() {
     let req = DNSReq::A {
         domain: format!("{}.example.", "a".repeat(64)),
     };
-    map.insert(req.clone(), DNSRes::NonResolved { waker: Vec::new() });
+    map.insert(
+        req.clone(),
+        DNSRes::NonResolved {
+            waker: Vec::new(),
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
     wait_slot(&map, &req, "invalid-domain phase never parked", |s| {
-        matches!(s, DNSRes::Incorrect)
+        matches!(s, DNSRes::Incorrect { .. })
     })
     .await;
     assert_eq!(seen(), 0, "invalid domain must not reach upstream");

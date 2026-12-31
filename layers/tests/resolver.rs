@@ -151,7 +151,7 @@ async fn wait_until<F: Fn() -> bool>(what: &str, timeout_secs: u64, cond: F) {
 #[tokio::test]
 async fn start_resolver_resolves_pending_and_skips_const() {
     let eng = fake_engine();
-    let _ = init_map();
+    let _ = init_map(10000);
     let map = get_resolver_map().unwrap().clone();
 
     let a_req = DNSReq::A {
@@ -163,14 +163,29 @@ async fn start_resolver_resolves_pending_and_skips_const() {
     let const_req = DNSReq::A {
         domain: "loop-const.example.".into(),
     };
-    map.insert(a_req.clone(), DNSRes::NonResolved { waker: Vec::new() });
-    map.insert(https_req.clone(), DNSRes::NonResolved { waker: Vec::new() });
+    map.insert(
+        a_req.clone(),
+        DNSRes::NonResolved {
+            waker: Vec::new(),
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
+    map.insert(
+        https_req.clone(),
+        DNSRes::NonResolved {
+            waker: Vec::new(),
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
     map.insert(
         const_req.clone(),
         DNSRes::ConstResolved {
             ip: IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)),
         },
-    );
+    )
+    .unwrap();
     FAKE_QUERIES.store(0, Ordering::SeqCst);
 
     start_resolver(Duration::from_millis(10), Duration::from_secs(2), eng);
@@ -275,7 +290,7 @@ addr = "8.8.8.8:443"
     .unwrap();
     let eng = Arc::new(eng);
 
-    let _ = init_map();
+    let _ = init_map(10000);
     let map = get_resolver_map().unwrap().clone();
 
     // One start_resolver, several queries of different types.
@@ -295,7 +310,14 @@ addr = "8.8.8.8:443"
         domain: "no-such-host-xyzzy-12345.invalid.".into(),
     };
     for req in [&a_req, &aaaa_req, &https_req, &bad_req] {
-        map.insert((*req).clone(), DNSRes::NonResolved { waker: Vec::new() });
+        map.insert(
+            (*req).clone(),
+            DNSRes::NonResolved {
+                waker: Vec::new(),
+                since: Instant::now(),
+            },
+        )
+        .unwrap();
     }
 
     start_resolver(Duration::from_millis(50), Duration::from_secs(5), eng);
@@ -343,7 +365,7 @@ addr = "8.8.8.8:443"
     // Nonexistent domain: NXDOMAIN without answers -> read_response returns
     // Incorrect, and the loop never queries it again (it stays out of pending).
     wait_until("NXDOMAIN did not become Incorrect", 20, || {
-        matches!(map.get(&bad_req).as_deref(), Some(DNSRes::Incorrect))
+        matches!(map.get(&bad_req).as_deref(), Some(DNSRes::Incorrect { .. }))
     })
     .await;
 
@@ -351,4 +373,186 @@ addr = "8.8.8.8:443"
     map.remove(&aaaa_req);
     map.remove(&https_req);
     map.remove(&bad_req);
+}
+
+#[test]
+fn gc_removes_incorrect_and_stale_pending_only() {
+    use cray_core::bounded::BoundedDashMap;
+    use cray_layers::dns::resolver::gc_pass;
+
+    let map = BoundedDashMap::new(64);
+    let ttl = Duration::from_secs(5);
+
+    let incorrect = DNSReq::A {
+        domain: "bad.example.".into(),
+    };
+    let stale = DNSReq::A {
+        domain: "stale.example.".into(),
+    };
+    let fresh = DNSReq::A {
+        domain: "fresh.example.".into(),
+    };
+    let resolved = DNSReq::A {
+        domain: "ok.example.".into(),
+    };
+    let const_resolved = DNSReq::A {
+        domain: "pin.example.".into(),
+    };
+    let expired_resolved = DNSReq::A {
+        domain: "expired-ok.example.".into(),
+    };
+    let fresh_https = DNSReq::HTTPS {
+        domain: "https-ok.example.".into(),
+    };
+    let expired_https = DNSReq::HTTPS {
+        domain: "https-expired.example.".into(),
+    };
+    let fresh_incorrect = DNSReq::A {
+        domain: "fresh-bad.example.".into(),
+    };
+
+    map.insert(
+        incorrect.clone(),
+        DNSRes::Incorrect {
+            since: Instant::now() - ttl - Duration::from_millis(1),
+        },
+    )
+    .unwrap();
+    map.insert(
+        fresh_incorrect.clone(),
+        DNSRes::Incorrect {
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
+    map.insert(
+        stale.clone(),
+        DNSRes::NonResolved {
+            waker: Vec::new(),
+            since: Instant::now() - ttl - Duration::from_millis(1),
+        },
+    )
+    .unwrap();
+    map.insert(
+        fresh.clone(),
+        DNSRes::NonResolved {
+            waker: Vec::new(),
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
+    map.insert(
+        resolved.clone(),
+        DNSRes::Resolved {
+            ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+            expires_at: Instant::now() + Duration::from_secs(60),
+        },
+    )
+    .unwrap();
+    map.insert(
+        expired_resolved.clone(),
+        DNSRes::Resolved {
+            ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 3)),
+            expires_at: Instant::now() - Duration::from_secs(1),
+        },
+    )
+    .unwrap();
+    map.insert(
+        fresh_https.clone(),
+        DNSRes::ResolvedHTTPS {
+            ip4: Some(Ipv4Addr::new(192, 0, 2, 4)),
+            ip6: None,
+            ech: None,
+            expires_at: Instant::now() + Duration::from_secs(60),
+        },
+    )
+    .unwrap();
+    map.insert(
+        expired_https.clone(),
+        DNSRes::ResolvedHTTPS {
+            ip4: Some(Ipv4Addr::new(192, 0, 2, 5)),
+            ip6: None,
+            ech: None,
+            expires_at: Instant::now() - Duration::from_secs(1),
+        },
+    )
+    .unwrap();
+    map.insert(
+        const_resolved.clone(),
+        DNSRes::ConstResolved {
+            ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2)),
+        },
+    )
+    .unwrap();
+
+    let mut wakers = Vec::new();
+    gc_pass(&map, ttl, &mut wakers);
+    assert!(wakers.is_empty());
+
+    assert!(map.get(&incorrect).is_none());
+    assert!(map.get(&stale).is_none());
+    assert!(map.get(&expired_resolved).is_none());
+    assert!(map.get(&expired_https).is_none());
+    assert!(map.contains_key(&fresh));
+    assert!(map.contains_key(&fresh_incorrect));
+    assert!(map.contains_key(&resolved));
+    assert!(map.contains_key(&fresh_https));
+    assert!(map.contains_key(&const_resolved));
+}
+
+#[cfg(test)]
+mod duration_tests {
+    use cray_layers::DurationSecs;
+    use serde::Deserialize;
+    use tokio::time::Duration;
+
+    #[derive(Deserialize)]
+    struct Cfg {
+        interval: DurationSecs,
+        request_timeout: DurationSecs,
+    }
+
+    #[test]
+    fn duration_accepts_seconds_float_and_table() {
+        let cfg: Cfg = toml::from_str(
+            r#"
+interval = { secs = 0, nanos = 500_000_000 }
+request_timeout = 1.5
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.interval.to_duration().unwrap(),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            cfg.request_timeout.to_duration().unwrap(),
+            Duration::from_millis(1500)
+        );
+
+        let cfg: Cfg = toml::from_str(
+            r#"
+interval = 2
+request_timeout = { secs = 1, nanos = 250_000_000 }
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.interval.to_duration().unwrap(), Duration::from_secs(2));
+        assert_eq!(
+            cfg.request_timeout.to_duration().unwrap(),
+            Duration::from_millis(1250)
+        );
+    }
+
+    #[test]
+    fn duration_rejects_invalid_nanos() {
+        let cfg: Cfg = toml::from_str(
+            r#"
+interval = { secs = 0, nanos = 1_500_000_000 }
+request_timeout = 1
+"#,
+        )
+        .unwrap();
+        assert!(cfg.interval.to_duration().is_err());
+    }
 }

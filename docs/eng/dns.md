@@ -12,7 +12,7 @@ fills.
 | `resolver` layer (`Ports::INIT`) | The **sole upstream DNS client**. On build it initializes the global map/modes and spawns the resolver loop, which owns one datagram endpoint through the outbound branch named by `branch` (send/recv; for DoH the branch starts with unary HTTP/2, which exposes the datagram endpoint) and fills the map. |
 | `forwarder` layer (`Ports::TERMINAL_DGRAM`) | Serves DNS clients from the map. Never talks upstream: on a miss it registers the name as pending and waits for the resolver to fill and wake it. |
 | `lookup_host()` / `register_domain()` (`layers/src/dns/mod.rs`) | Public API for other layers (`tcp`, `udp`, …) that need a destination IP (and optionally ECH) without speaking DNS wire format. |
-| Global map + modes (`layers/src/dns/maps.rs`) | `DashMap<DNSReq, DNSRes>` plus the two mode singletons. Initialized once by the resolver layer's `build()`. |
+| Global map + modes (`layers/src/dns/maps.rs`) | `BoundedDashMap<DNSReq, DNSRes>` plus the two mode singletons. Initialized once by the resolver layer's `build()`; capacity is set by `max_record`. |
 
 Data flow for a cold name:
 
@@ -39,11 +39,11 @@ enum DNSReq {
 }
 
 enum DNSRes {
-    NonResolved { waker: Vec<Waker> },     // pending; resolver will fill + wake
+    NonResolved { waker: Vec<Waker>, since: Instant }, // pending; resolver fills + wakes
     Resolved { ip, expires_at },           // A/AAAA answer
     ResolvedHTTPS { ip4, ip6, ech, expires_at },
     ConstResolved { ip },                  // static config entry, never expires, never re-queried
-    Incorrect,                             // terminal: NXDOMAIN / unusable answer
+    Incorrect { since: Instant },          // NXDOMAIN / unusable answer; GC evicts after unresolved_ttl
 }
 ```
 
@@ -77,8 +77,11 @@ domain_mode = "DualStack"      # OnlyIpv4 | OnlyIpv6 | DualStack
 resolver_mode = "Strict"       # Strict | Chilled
 interval = 1                   # seconds or { secs, nanos }, > 0 (required)
 request_timeout = 2            # seconds or { secs, nanos }, default 5
+gc_interval = 1                # GC sweep interval, default 30s
+unresolved_ttl = 2             # GC TTL for NonResolved/Incorrect, default 2s
+max_record = 1000              # bounded map capacity, default 1000
 branch = "doh"                 # tag of the outbound branch below
-# interval/request_timeout also accept floats or { secs = N, nanos = N }
+# all duration fields also accept floats or { secs = N, nanos = N }
 
 # Optional static entries, served forever and never re-queried:
 # domains = [
@@ -137,6 +140,9 @@ domain_mode = "DualStack"
 resolver_mode = "Strict"
 interval = 1
 request_timeout = 2
+gc_interval = 1
+unresolved_ttl = 2
+max_record = 1000
 branch = "doh"
 domains = [
   { domain = "dns.google", ip = "8.8.8.8" },
@@ -170,9 +176,16 @@ addr = "dns.google:443"
 
 Resolver loop behavior (`start_resolver`):
 
-- sweeps the map every `interval`: `NonResolved` entries and expired
-  `Resolved`/`ResolvedHTTPS` entries are (re)queried; `ConstResolved`
-  and `Incorrect` are terminal;
+- every `interval` queries only `NonResolved` entries; `Resolved`,
+  `ResolvedHTTPS`, `ConstResolved` and `Incorrect` are not sent
+  upstream by the loop;
+- a separate GC task runs every `gc_interval`: it drops `Incorrect` and
+  `NonResolved` entries older than `unresolved_ttl` (waking pending
+  waiters) and drops `Resolved`/`ResolvedHTTPS` entries whose
+  `expires_at` has passed; `ConstResolved` stays forever. After eviction,
+  the next lookup registers a fresh `NonResolved` and the resolver
+  queries upstream again; entries live in a `BoundedDashMap` capped by
+  `max_record`;
 - connects the branch lazily, keeps one upstream datagram endpoint
   (`send`/`recv`), reconnects on the next tick after any
   transport/parse failure (nothing in the loop may panic — a dead loop
@@ -205,6 +218,9 @@ domain_mode = "DualStack"
 resolver_mode = "Strict"
 interval = 1
 request_timeout = 2
+gc_interval = 1
+unresolved_ttl = 2
+max_record = 1000
 branch = "doh"
 domains = [
   { domain = "dns.google", ip = "8.8.8.8" },

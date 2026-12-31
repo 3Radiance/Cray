@@ -4,6 +4,7 @@ use super::maps::{
 };
 use crate::DurationSecs;
 use anyhow::{Context, Result, bail};
+use cray_core::bounded::BoundedDashMap;
 use cray_core::engine::EngineKind;
 use cray_core::{
     AsyncDatagramReadExt, AsyncDatagramWriteExt, BoxFuture, BoxedDatagram, BuildCx, Cx, Engine,
@@ -18,7 +19,7 @@ use std::net::IpAddr;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::task::Waker;
-use tokio::time::{Duration, Instant, interval};
+use tokio::time::{Duration, Instant, interval, interval_at};
 
 use crate::{submit_docs, submit_layer};
 
@@ -38,6 +39,18 @@ fn default_request_timeout() -> DurationSecs {
     DurationSecs::Secs(5)
 }
 
+fn default_unresolved_ttl() -> DurationSecs {
+    DurationSecs::Secs(2)
+}
+
+fn default_gc_interval() -> DurationSecs {
+    DurationSecs::Secs(30)
+}
+
+fn defaul_max_record() -> usize {
+    1000
+}
+
 #[derive(Deserialize)]
 struct ConstDomain {
     domain: String,
@@ -49,8 +62,14 @@ struct ResolverCfg {
     domain_mode: DomainMode,
     resolver_mode: ResolverMode,
     interval: DurationSecs,
+    #[serde(default = "default_gc_interval")]
+    gc_interval: DurationSecs,
     #[serde(default = "default_request_timeout")]
     request_timeout: DurationSecs,
+    #[serde(default = "default_unresolved_ttl")]
+    unresolved_ttl: DurationSecs,
+    #[serde(default = "defaul_max_record")]
+    max_record: usize,
     branch: String,
     domains: Option<Vec<ConstDomain>>,
 }
@@ -68,9 +87,17 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     if request_timeout.is_zero() {
         bail!("resolver request_timeout must be > 0");
     }
+    let unresolved = cfg.unresolved_ttl.to_duration()?;
+    if unresolved.is_zero() {
+        bail!("resolver unresolved_ttl must be > 0")
+    }
+    let gc_interval = cfg.gc_interval.to_duration()?;
+    if gc_interval.is_zero() {
+        bail!("resolver gc_interval must be > 0")
+    }
     init_domain_mode(cfg.domain_mode)?;
     init_resolver_mode(cfg.resolver_mode)?;
-    init_map()?;
+    init_map(cfg.max_record)?;
     let eng = bcx.built_branch(cfg.branch)?;
     if eng.kind() != EngineKind::OutBranch {
         bail!("resolver need outbound branch")
@@ -87,10 +114,11 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
                     domain: record.domain.clone(),
                 }
             };
-            map.insert(domain, DNSRes::ConstResolved { ip: record.ip });
+            let _ = map.insert(domain, DNSRes::ConstResolved { ip: record.ip });
         }
     }
     start_resolver(interval, request_timeout, eng);
+    gc(gc_interval, unresolved);
 
     Ok(Box::new(Resolver))
 }
@@ -104,61 +132,6 @@ impl Layer for Resolver {
 
     fn call<'a>(&'a self, input: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
         Box::pin(async move { Ok(Output::Skip(input)) })
-    }
-}
-
-#[cfg(test)]
-mod duration_tests {
-    use super::*;
-
-    #[derive(Deserialize)]
-    struct Cfg {
-        interval: DurationSecs,
-        request_timeout: DurationSecs,
-    }
-
-    #[test]
-    fn duration_accepts_seconds_float_and_table() {
-        let cfg: Cfg = toml::from_str(
-            r#"
-interval = { secs = 0, nanos = 500_000_000 }
-request_timeout = 1.5
-"#,
-        )
-        .unwrap();
-        assert_eq!(
-            cfg.interval.to_duration().unwrap(),
-            Duration::from_millis(500)
-        );
-        assert_eq!(
-            cfg.request_timeout.to_duration().unwrap(),
-            Duration::from_millis(1500)
-        );
-
-        let cfg: Cfg = toml::from_str(
-            r#"
-interval = 2
-request_timeout = { secs = 1, nanos = 250_000_000 }
-"#,
-        )
-        .unwrap();
-        assert_eq!(cfg.interval.to_duration().unwrap(), Duration::from_secs(2));
-        assert_eq!(
-            cfg.request_timeout.to_duration().unwrap(),
-            Duration::from_millis(1250)
-        );
-    }
-
-    #[test]
-    fn duration_rejects_invalid_nanos() {
-        let cfg: Cfg = toml::from_str(
-            r#"
-interval = { secs = 0, nanos = 1_500_000_000 }
-request_timeout = 1
-"#,
-        )
-        .unwrap();
-        assert!(cfg.interval.to_duration().is_err());
     }
 }
 
@@ -183,15 +156,11 @@ pub fn start_resolver(interval_time: Duration, request_timeout: Duration, eng: A
         };
         loop {
             tick.tick().await;
-            let now = Instant::now();
             let pending: Vec<DNSReq> = map
                 .iter()
                 .filter(|e| match e.value() {
                     DNSRes::NonResolved { .. } => true,
-                    DNSRes::Resolved { expires_at, .. }
-                    | DNSRes::ResolvedHTTPS { expires_at, .. } => expires_at <= &now,
-                    DNSRes::ConstResolved { .. } => false,
-                    DNSRes::Incorrect => false,
+                    _ => false,
                 })
                 .map(|e| e.key().clone())
                 .collect();
@@ -219,7 +188,9 @@ pub fn start_resolver(interval_time: Duration, request_timeout: Duration, eng: A
                             log_tag!(warn, "DNS", "invalid DNS request for {req:?}: {e:#}");
                             if let Some(mut slot) = map.get_mut(&req) {
                                 if !matches!(*slot, DNSRes::ConstResolved { .. }) {
-                                    *slot = DNSRes::Incorrect;
+                                    *slot = DNSRes::Incorrect {
+                                        since: Instant::now(),
+                                    };
                                 }
                             }
                             continue;
@@ -257,9 +228,19 @@ pub fn start_resolver(interval_time: Duration, request_timeout: Duration, eng: A
                             let mut wakers: Vec<Waker> = Vec::new();
                             if let Some(mut slot) = map.get_mut(&req) {
                                 if !matches!(&*slot, DNSRes::ConstResolved { .. }) {
-                                    if let DNSRes::NonResolved { waker } = &mut *slot {
+                                    if let DNSRes::NonResolved { waker, .. } = &mut *slot {
                                         wakers = std::mem::take(waker);
                                     }
+                                    let new_slot = match new_slot {
+                                        DNSRes::NonResolved { waker, .. } => {
+                                            let since = match &*slot {
+                                                DNSRes::NonResolved { since, .. } => *since,
+                                                _ => Instant::now(),
+                                            };
+                                            DNSRes::NonResolved { waker, since }
+                                        }
+                                        other => other,
+                                    };
                                     *slot = new_slot;
                                 }
                             }
@@ -278,6 +259,66 @@ pub fn start_resolver(interval_time: Duration, request_timeout: Duration, eng: A
             if dead {
                 udp = None;
             }
+        }
+    });
+}
+
+pub fn gc_pass(map: &BoundedDashMap<DNSReq, DNSRes>, ttl: Duration, wakers: &mut Vec<Waker>) {
+    let now = Instant::now();
+    map.retain(|_, value| match value {
+        DNSRes::Incorrect { since } => {
+            if since.elapsed() >= ttl {
+                false
+            } else {
+                true
+            }
+        }
+        DNSRes::NonResolved { since, waker } => {
+            if since.elapsed() >= ttl {
+                wakers.append(waker);
+                false
+            } else {
+                true
+            }
+        }
+        DNSRes::Resolved { expires_at, .. } | DNSRes::ResolvedHTTPS { expires_at, .. } => {
+            if *expires_at <= now {
+                false
+            } else {
+                true
+            }
+        }
+        DNSRes::ConstResolved { .. } => true,
+    });
+}
+
+fn gc(interval_time: Duration, ttl: Duration) {
+    tokio::spawn(async move {
+        let period = interval_time.max(Duration::from_millis(1));
+        let mut interval = interval_at(Instant::now() + period, period);
+        let map = match get_resolver_map() {
+            Ok(map) => map.clone(),
+            Err(e) => {
+                log_tag!(error, "DNS", "resolver map unavailable, stopping: {e:#}");
+                return;
+            }
+        };
+        let mut wakers = Vec::new();
+        loop {
+            interval.tick().await;
+            let after = map.len();
+            wakers.clear();
+            gc_pass(&map, ttl, &mut wakers);
+            for waker in wakers.drain(..) {
+                waker.wake();
+            }
+            log_tag!(
+                trace,
+                "DNS",
+                "before map len={}, after map len={}",
+                after,
+                map.len()
+            );
         }
     });
 }
@@ -309,10 +350,17 @@ pub fn read_response(buf: &[u8], expected_id: u16) -> Result<DNSRes> {
     }
     match msg.metadata.response_code {
         ResponseCode::NoError => {}
-        ResponseCode::NXDomain => return Ok(DNSRes::Incorrect),
+        ResponseCode::NXDomain => {
+            return Ok(DNSRes::Incorrect {
+                since: Instant::now(),
+            });
+        }
         code => {
             log_tag!(warn, "DNS", "DNS error response {code:?}, will retry");
-            return Ok(DNSRes::NonResolved { waker: Vec::new() });
+            return Ok(DNSRes::NonResolved {
+                waker: Vec::new(),
+                since: Instant::now(),
+            });
         }
     }
     for rec in &msg.answers {
@@ -356,5 +404,7 @@ pub fn read_response(buf: &[u8], expected_id: u16) -> Result<DNSRes> {
             _ => {}
         }
     }
-    Ok(DNSRes::Incorrect)
+    Ok(DNSRes::Incorrect {
+        since: Instant::now(),
+    })
 }

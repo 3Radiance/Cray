@@ -153,7 +153,10 @@ fn check_response_plain_records() {
     // Pending / incorrect are not answers yet.
     assert_eq!(
         check_response(
-            DNSRes::NonResolved { waker: Vec::new() },
+            DNSRes::NonResolved {
+                waker: Vec::new(),
+                since: tokio::time::Instant::now()
+            },
             &DomainMode::DualStack,
             false
         )
@@ -161,7 +164,14 @@ fn check_response_plain_records() {
         None
     );
     assert_eq!(
-        check_response(DNSRes::Incorrect, &DomainMode::DualStack, false).unwrap(),
+        check_response(
+            DNSRes::Incorrect {
+                since: tokio::time::Instant::now()
+            },
+            &DomainMode::DualStack,
+            false
+        )
+        .unwrap(),
         None
     );
 }

@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use dashmap::DashMap;
+use cray_core::bounded::BoundedDashMap;
 use serde::Deserialize;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, OnceLock};
@@ -40,6 +40,7 @@ impl DNSReq {
 pub enum DNSRes {
     NonResolved {
         waker: Vec<Waker>,
+        since: Instant,
     },
     Resolved {
         ip: IpAddr,
@@ -54,11 +55,13 @@ pub enum DNSRes {
     ConstResolved {
         ip: IpAddr,
     },
-    Incorrect,
+    Incorrect {
+        since: Instant,
+    },
 }
 
 pub static DOMAIN_MODE: OnceLock<DomainMode> = OnceLock::new();
-pub static RESOLVER_MAP: OnceLock<Arc<DashMap<DNSReq, DNSRes>>> = OnceLock::new();
+pub static RESOLVER_MAP: OnceLock<Arc<BoundedDashMap<DNSReq, DNSRes>>> = OnceLock::new();
 pub static RESOLVER_MODE: OnceLock<ResolverMode> = OnceLock::new();
 
 pub fn get_domain_mode() -> Result<&'static DomainMode> {
@@ -75,15 +78,15 @@ pub fn init_domain_mode(mode: DomainMode) -> Result<()> {
     }
 }
 
-pub fn get_resolver_map() -> Result<Arc<DashMap<DNSReq, DNSRes>>> {
+pub fn get_resolver_map() -> Result<Arc<BoundedDashMap<DNSReq, DNSRes>>> {
     RESOLVER_MAP
         .get()
         .cloned()
         .ok_or_else(|| anyhow!("RESOLVER_MAP is not initialized"))
 }
 
-pub fn init_map() -> Result<()> {
-    if let Err(_) = RESOLVER_MAP.set(Arc::new(DashMap::new())) {
+pub fn init_map(cap: usize) -> Result<()> {
+    if let Err(_) = RESOLVER_MAP.set(Arc::new(BoundedDashMap::new(cap))) {
         Err(anyhow!(
             "RESOLVER_MAP already initialized; keeping the existing map."
         ))

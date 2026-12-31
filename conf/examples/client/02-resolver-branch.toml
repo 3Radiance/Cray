@@ -17,6 +17,9 @@ domain_mode = "DualStack"
 resolver_mode = "Strict"
 interval = 1
 request_timeout = 2
+gc_interval = 1
+unresolved_ttl = 2
+max_record = 1000
 branch = "doh"
 
 # Inbound: listen locally and parse HTTP CONNECT from the client.

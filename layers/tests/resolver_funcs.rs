@@ -201,7 +201,7 @@ fn read_response_empty_noerror_is_incorrect() {
     let (wire, id) = response_with(vec![], ResponseCode::NoError);
     assert!(matches!(
         read_response(&wire, id).unwrap(),
-        DNSRes::Incorrect
+        DNSRes::Incorrect { .. }
     ));
 }
 
@@ -210,7 +210,7 @@ fn read_response_nxdomain_is_incorrect() {
     let (wire, id) = response_with(vec![], ResponseCode::NXDomain);
     assert!(matches!(
         read_response(&wire, id).unwrap(),
-        DNSRes::Incorrect
+        DNSRes::Incorrect { .. }
     ));
 }
 

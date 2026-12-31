@@ -4,6 +4,7 @@
 //! (OnlyIpv4/OnlyIpv6 selection) lives in the unit tests in `dns/mod.rs`.
 
 use anyhow::Result;
+use cray_core::bounded::BoundedDashMap;
 use cray_core::{
     AppConfig, BoxFuture, BuildCx, Cx, Engine, Input, Layer, Output, Port, Ports, Registry, Side,
 };
@@ -33,13 +34,13 @@ static INIT: Once = Once::new();
 
 fn ensure_modes() {
     INIT.call_once(|| {
-        let _ = init_map();
+        let _ = init_map(10000);
         let _ = init_domain_mode(DomainMode::DualStack);
         let _ = init_resolver_mode(ResolverMode::Strict);
     });
 }
 
-fn map() -> Arc<dashmap::DashMap<DNSReq, DNSRes>> {
+fn map() -> Arc<BoundedDashMap<DNSReq, DNSRes>> {
     ensure_modes();
     get_resolver_map().unwrap().clone()
 }
@@ -77,7 +78,8 @@ async fn lookup_host_domain_with_port_prefilled_ech() {
     map.insert(
         req.clone(),
         https_slot(Some(V4), Some(V6), Some(ECH.to_vec())),
-    );
+    )
+    .unwrap();
 
     // Port suffix is stripped, DualStack prefers the IPv4 hint.
     let (ip, ech) = lookup_host("ech.example.:443".to_string(), true)
@@ -95,7 +97,8 @@ async fn lookup_host_ech_required_but_missing_is_error() {
     let req = DNSReq::HTTPS {
         domain: "noech.example.".into(),
     };
-    map.insert(req.clone(), https_slot(Some(V4), None, None));
+    map.insert(req.clone(), https_slot(Some(V4), None, None))
+        .unwrap();
 
     let e = lookup_host("noech.example.".to_string(), true)
         .await
@@ -111,7 +114,8 @@ async fn lookup_host_ech_present_but_not_requested_is_dropped() {
     let req = DNSReq::HTTPS {
         domain: "dropech.example.".into(),
     };
-    map.insert(req.clone(), https_slot(Some(V4), None, Some(ECH.to_vec())));
+    map.insert(req.clone(), https_slot(Some(V4), None, Some(ECH.to_vec())))
+        .unwrap();
 
     let (ip, ech) = lookup_host("dropech.example.".to_string(), false)
         .await
@@ -127,7 +131,8 @@ async fn lookup_host_accepts_dnsreq() {
     let req = DNSReq::HTTPS {
         domain: "req.example.".into(),
     };
-    map.insert(req.clone(), https_slot(Some(V4), None, Some(ECH.to_vec())));
+    map.insert(req.clone(), https_slot(Some(V4), None, Some(ECH.to_vec())))
+        .unwrap();
 
     let (ip, ech) = lookup_host(req, true).await.unwrap();
     assert_eq!(ip, IpAddr::V4(V4));
@@ -144,7 +149,13 @@ async fn lookup_host_incorrect_is_error_in_strict_mode() {
     let req = DNSReq::HTTPS {
         domain: "bad.example.".into(),
     };
-    map.insert(req.clone(), DNSRes::Incorrect);
+    map.insert(
+        req.clone(),
+        DNSRes::Incorrect {
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
 
     // ech=true takes the HTTPS path, where the Incorrect slot is terminal.
     let e = lookup_host("bad.example.".to_string(), true)
@@ -195,7 +206,8 @@ fn register_domain_is_idempotent_and_keeps_existing_slot() {
             ip: IpAddr::V4(V4),
             expires_at: Instant::now() + Duration::from_secs(120),
         },
-    );
+    )
+    .unwrap();
 
     let got = register_domain("keep.example.".into(), false).unwrap();
     assert_eq!(got, req);
@@ -358,14 +370,16 @@ async fn lookup_host_dualstack_prefers_a_when_both_present() {
             ip: IpAddr::V4(V4),
             expires_at: exp,
         },
-    );
+    )
+    .unwrap();
     map.insert(
         aaaa_req.clone(),
         DNSRes::Resolved {
             ip: IpAddr::V6(V6),
             expires_at: exp,
         },
-    );
+    )
+    .unwrap();
 
     let (ip, ech) = lookup_host("dual.example.".to_string(), false)
         .await
@@ -385,14 +399,21 @@ async fn lookup_host_dualstack_falls_back_to_aaaa_when_a_incorrect() {
     let aaaa_req = DNSReq::AAAA {
         domain: "dual6.example.".into(),
     };
-    map.insert(a_req.clone(), DNSRes::Incorrect);
+    map.insert(
+        a_req.clone(),
+        DNSRes::Incorrect {
+            since: Instant::now(),
+        },
+    )
+    .unwrap();
     map.insert(
         aaaa_req.clone(),
         DNSRes::Resolved {
             ip: IpAddr::V6(V6),
             expires_at: Instant::now() + Duration::from_secs(300),
         },
-    );
+    )
+    .unwrap();
 
     let (ip, ech) = lookup_host("dual6.example.".to_string(), false)
         .await
@@ -445,7 +466,7 @@ fn start_once() {
     });
 }
 
-fn both_pending(map: &dashmap::DashMap<DNSReq, DNSRes>, domain: &str) {
+fn both_pending(map: &BoundedDashMap<DNSReq, DNSRes>, domain: &str) {
     for req in [
         DNSReq::A {
             domain: domain.into(),
@@ -461,7 +482,7 @@ fn both_pending(map: &dashmap::DashMap<DNSReq, DNSRes>, domain: &str) {
     }
 }
 
-fn cleanup(map: &dashmap::DashMap<DNSReq, DNSRes>, domain: &str) {
+fn cleanup(map: &BoundedDashMap<DNSReq, DNSRes>, domain: &str) {
     map.remove(&DNSReq::A {
         domain: domain.into(),
     });
@@ -537,7 +558,7 @@ async fn dualstack_full_flow_a_dead_returns_aaaa() {
             domain: "only6.example.".into()
         })
         .as_deref(),
-        Some(DNSRes::Incorrect)
+        Some(DNSRes::Incorrect { .. })
     ));
     assert!(matches!(
         map.get(&DNSReq::AAAA {
@@ -575,7 +596,7 @@ async fn dualstack_full_flow_aaaa_dead_returns_a() {
             domain: "only4.example.".into()
         })
         .as_deref(),
-        Some(DNSRes::Incorrect)
+        Some(DNSRes::Incorrect { .. })
     ));
 
     cleanup(&map, "only4.example.");
@@ -609,7 +630,10 @@ async fn dualstack_full_flow_both_dead_is_strict_error() {
             domain: "dead.example.".into(),
         },
     ] {
-        assert!(matches!(map.get(&req).as_deref(), Some(DNSRes::Incorrect)));
+        assert!(matches!(
+            map.get(&req).as_deref(),
+            Some(DNSRes::Incorrect { .. })
+        ));
     }
 
     cleanup(&map, "dead.example.");
