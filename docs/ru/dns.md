@@ -58,10 +58,10 @@ INIT-слой, только inbound. Типовое место — первым 
 type = "resolver"
 domain_mode = "DualStack"      # OnlyIpv4 | OnlyIpv6 | DualStack
 resolver_mode = "Strict"       # Strict | Chilled
-interval = 1                   # секунды или { secs, nanos }, > 0 (обязательно)
+interval = 1                   # секунды или { secs, nanos }, > 0, дефолт 1
 request_timeout = 2            # секунды или { secs, nanos }, дефолт 5
-gc_interval = 1                # период GC, дефолт 30с
-unresolved_ttl = 2             # TTL для NonResolved/Incorrect, дефолт 2с
+gc_interval = 1                # период GC, дефолт 3с
+unresolved_ttl = 2             # TTL для NonResolved/Incorrect, дефолт 6с
 max_record = 1000              # ёмкость bounded-карты, дефолт 1000
 branch = "doh"                 # тег outbound-бранча ниже
 # все поля длительности также принимают float или { secs = N, nanos = N }

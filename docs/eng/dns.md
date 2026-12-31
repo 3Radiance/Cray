@@ -75,10 +75,10 @@ resolver loop in the background and passes the input through.
 type = "resolver"
 domain_mode = "DualStack"      # OnlyIpv4 | OnlyIpv6 | DualStack
 resolver_mode = "Strict"       # Strict | Chilled
-interval = 1                   # seconds or { secs, nanos }, > 0 (required)
+interval = 1                   # seconds or { secs, nanos }, > 0, default 1
 request_timeout = 2            # seconds or { secs, nanos }, default 5
-gc_interval = 1                # GC sweep interval, default 30s
-unresolved_ttl = 2             # GC TTL for NonResolved/Incorrect, default 2s
+gc_interval = 1                # GC sweep interval, default 3s
+unresolved_ttl = 2             # GC TTL for NonResolved/Incorrect, default 6s
 max_record = 1000              # bounded map capacity, default 1000
 branch = "doh"                 # tag of the outbound branch below
 # all duration fields also accept floats or { secs = N, nanos = N }
