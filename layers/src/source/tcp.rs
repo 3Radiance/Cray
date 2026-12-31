@@ -110,7 +110,7 @@ impl Layer for Tcp {
                         .expect("checked at build");
                     let port = self.port.clone().expect("checked at build");
                     let listener = tokio::net::TcpListener::bind((addr.clone(), port)).await?;
-                    log_tag!(info, "TCP", "Listening on {}", addr);
+                    log_tag!(info, "TCP", "Listening on {}:{}", addr, port);
                     Ok(Output::Streams(Box::new(TcpIncoming { listener })))
                 }
                 Side::Outbound => {

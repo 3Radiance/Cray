@@ -168,6 +168,7 @@ impl Layer for Udp {
                     let gc = self.gc_inerval.clone().expect("checked at build");
                     let idle = self.idle_timeout.clone().expect("checked at build");
                     let max = self.max_sessions.clone().expect("checked at build");
+                    log_tag!(info, "UDP", "Listening on {}:{}", ip, port);
                     let lis =
                         UdpListener::bind_with_timeouts_and_capacity((ip, port), gc, idle, max)
                             .await?;

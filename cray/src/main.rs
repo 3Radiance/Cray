@@ -182,5 +182,12 @@ async fn main() -> Result<()> {
         cfg.chains.len(),
         tags
     );
-    engine.run(Input::None, &Cx::default()).await
+    let cx = Cx::default();
+    tokio::select! {
+        r = engine.run(Input::None, &cx) => r,
+        _ = tokio::signal::ctrl_c() => {
+        log_tag!(info, "MAIN", "shutting down");
+        Ok(())
+    }
+    }
 }

@@ -40,11 +40,15 @@ fn default_request_timeout() -> DurationSecs {
 }
 
 fn default_unresolved_ttl() -> DurationSecs {
-    DurationSecs::Secs(2)
+    DurationSecs::Secs(6)
 }
 
 fn default_gc_interval() -> DurationSecs {
-    DurationSecs::Secs(30)
+    DurationSecs::Secs(3)
+}
+
+fn default_interval() -> DurationSecs {
+    DurationSecs::Secs(1)
 }
 
 fn defaul_max_record() -> usize {
@@ -61,6 +65,7 @@ struct ConstDomain {
 struct ResolverCfg {
     domain_mode: DomainMode,
     resolver_mode: ResolverMode,
+    #[serde(default = "default_interval")]
     interval: DurationSecs,
     #[serde(default = "default_gc_interval")]
     gc_interval: DurationSecs,
@@ -94,6 +99,13 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     let gc_interval = cfg.gc_interval.to_duration()?;
     if gc_interval.is_zero() {
         bail!("resolver gc_interval must be > 0")
+    }
+    if unresolved <= request_timeout {
+        log_tag!(
+            warn,
+            "DNS",
+            "resolver unresolved_ttl ({unresolved:?}) <= request_timeout ({request_timeout:?}); pending queries may be evicted before completion"
+        );
     }
     init_domain_mode(cfg.domain_mode)?;
     init_resolver_mode(cfg.resolver_mode)?;
