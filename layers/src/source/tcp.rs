@@ -1,16 +1,13 @@
+use super::{get_protect, setup_protect};
 use anyhow::{Context, Result, anyhow, bail};
 use cray_core::log_tag;
 use cray_core::{
     BoxFuture, BoxedStream, BuildCx, ConnectRequest, Cx, IncomingStream, Input, Key, Layer, Output,
     Ports, Side, key,
 };
-use libc::c_void;
 use serde::Deserialize;
 use std::net::{IpAddr, SocketAddr};
-use std::os::fd::BorrowedFd;
-use std::os::fd::{AsFd, AsRawFd};
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::os::fd::AsFd;
 use std::time::Duration;
 use tokio::net::TcpSocket;
 
@@ -25,24 +22,6 @@ submit_docs!(
     include_str!("../../../docs/eng/source/tcp.md")
 );
 submit_docs!("tcp", "ru", include_str!("../../../docs/ru/source/tcp.md"));
-
-pub static PROTECT: Mutex<Option<Arc<dyn SocketProtect>>> = Mutex::new(None);
-
-pub fn set_protect<T: SocketProtect + 'static>(protect: T) {
-    *PROTECT.lock().unwrap() = Some(Arc::new(protect));
-}
-
-pub fn get_protect() -> Option<Arc<dyn SocketProtect>> {
-    PROTECT.lock().unwrap().clone()
-}
-
-pub fn clear_protect() {
-    *PROTECT.lock().unwrap() = None
-}
-
-pub trait SocketProtect: Send + Sync {
-    fn protect(&self, fd: BorrowedFd<'_>) -> Result<()>;
-}
 
 async fn connect_protected(target: &IpAddr, port: u16) -> Result<tokio::net::TcpStream> {
     log_tag!(info, "TCP", "Dialing {} (protected)", target);
@@ -178,23 +157,6 @@ impl Layer for Tcp {
     }
 }
 
-pub(crate) fn setup_protect(mode: Option<&str>, mark: Option<u32>) -> Result<()> {
-    match mode {
-        #[cfg(not(target_os = "android"))]
-        Some("Create") => {
-            let mark = mark.ok_or_else(|| anyhow!("failed protect mode need mark"))?;
-            set_protect(TunProtect::new(mark));
-        }
-        Some("Fd") => {}
-        #[cfg(target_os = "android")]
-        Some(m) => bail!("protect mode {m} is not available on Android"),
-        #[cfg(not(target_os = "android"))]
-        Some(m) => bail!("unknown protect mode: {m}"),
-        None => bail!("protect mode need 'Create' or 'Fd'"),
-    }
-    Ok(())
-}
-
 fn fixed_target(addr: &str, side: Side) -> Result<(LookupTarget, u16)> {
     let (host, port) = strip_host_port(addr);
     let port: u16 = port
@@ -240,37 +202,4 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
         protect: cfg.protect,
         side: bcx.side,
     }))
-}
-
-pub struct TunProtect {
-    pub mark: u32,
-}
-
-impl TunProtect {
-    pub fn new(mark: u32) -> Self {
-        Self { mark }
-    }
-
-    pub fn set_mark(&self, fd: BorrowedFd<'_>) -> Result<()> {
-        let ret = unsafe {
-            libc::setsockopt(
-                fd.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_MARK,
-                &self.mark as *const u32 as *const c_void,
-                std::mem::size_of::<u32>() as libc::socklen_t,
-            )
-        };
-        if ret == -1 {
-            return Err(anyhow!("Failed to set mark"));
-        }
-        Ok(())
-    }
-}
-
-impl SocketProtect for TunProtect {
-    fn protect(&self, fd: BorrowedFd<'_>) -> Result<()> {
-        self.set_mark(fd)?;
-        Ok(())
-    }
 }

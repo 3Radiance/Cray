@@ -1,5 +1,5 @@
+use super::{get_protect, setup_protect};
 use crate::dns::{LookupTarget, lookup_host, register_domain, strip_host_port};
-use crate::source::tcp::{get_protect, setup_protect};
 use crate::{submit_docs, submit_layer};
 use anyhow::{Context, Result, anyhow, bail};
 use cray_core::log_tag;
