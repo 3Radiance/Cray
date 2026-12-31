@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use cray_core::log_tag;
-use cray_core::{BoxFuture, BuildCx, Cx, Dialer, Input, Layer, Output, Ports, World};
+use cray_core::{BoxFuture, BuildCx, Cx, Dialer, Input, Layer, Output, Ports, World, key};
 
 use crate::{submit_docs, submit_layer};
 
@@ -27,6 +27,14 @@ pub struct Pipe;
 impl Layer for Pipe {
     fn ports(&self) -> Ports {
         Ports::TERMINAL
+    }
+
+    fn requires(&self) -> Vec<cray_core::Key> {
+        vec![key::<Dialer>()]
+    }
+
+    fn provides(&self) -> Vec<cray_core::Key> {
+        vec![key::<World>()]
     }
 
     fn default_timeout(&self) -> Option<std::time::Duration> {

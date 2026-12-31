@@ -57,15 +57,15 @@ impl Layer for Uuid {
 
     fn requires(&self) -> Vec<Key> {
         match self.side {
-            Side::Outbound => vec![key::<ConnectRequest>()],
-            _ => Vec::new(),
+            Side::Outbound => vec![key::<ConnectRequest>(), key::<Dialer>()],
+            _ => vec![key::<Dialer>()],
         }
     }
 
     fn provides(&self) -> Vec<Key> {
         match self.side {
             Side::Inbound => vec![key::<ConnectRequest>()],
-            _ => Vec::new(),
+            _ => vec![key::<World>()],
         }
     }
 

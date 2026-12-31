@@ -288,6 +288,8 @@ fn reg() -> Registry {
     r.add("crwrap", |_, _| b(CrWrap));
     r.add("fakecr", |_, _| b(FakeCr));
     r.add("dialerprov", |_, _| b(DialerProv));
+    r.add("pipe", cray_layers::protocol::pipe::build);
+    r.add("uuid", cray_layers::protocol::uuid::build);
     r
 }
 
@@ -296,6 +298,25 @@ fn spec(name: &str) -> LayerSpec {
         name: name.to_owned(),
         timeout: None,
         params: toml::Table::new(),
+    }
+}
+
+fn spec_with(name: &str, params: &str) -> LayerSpec {
+    LayerSpec {
+        name: name.to_owned(),
+        timeout: None,
+        params: params.parse().unwrap(),
+    }
+}
+
+fn conf_with_specs(kind: &str, specs: Vec<LayerSpec>) -> ChainConf {
+    let side = Some(ChainConfig { layers: specs });
+    ChainConf {
+        name: "leg".to_owned(),
+        inbound: (kind == "inbound").then(|| side.clone().unwrap()),
+        outbound: (kind == "outbound").then(|| side.unwrap()),
+        timeouts: Default::default(),
+        tag: None,
     }
 }
 
@@ -357,6 +378,89 @@ fn outbound_leg_builds_with_transport_and_terminal() {
     let _g = lock_mu();
     let eng = Engine::build_leg(&outbound_conf(&["outterm", "fakedial"]), &reg(), bcx);
     assert!(eng.is_ok(), "{:?}", eng.err());
+}
+
+#[test]
+fn inbound_leg_pipe_reports_dialer_requirement() {
+    let _g = lock_mu();
+    let eng = Engine::build_leg(&inbound_conf(&["pass", "pipe"]), &reg(), bcx).unwrap();
+    match eng {
+        Engine::InLeg { requires, .. } => {
+            assert!(
+                requires.contains(&key::<Dialer>()),
+                "inbound leg must report Dialer in requires, got {requires:?}"
+            );
+        }
+        other => panic!("expected InLeg, got {:?}", other.kind()),
+    }
+}
+
+#[test]
+fn outbound_leg_pipe_dialer_is_internal_not_required() {
+    let _g = lock_mu();
+    let eng = Engine::build_leg(&outbound_conf(&["pipe", "fakedial"]), &reg(), bcx).unwrap();
+    match eng {
+        Engine::OutLeg { requires, .. } => {
+            assert!(
+                !requires.contains(&key::<Dialer>()),
+                "Dialer is provided internally to an outbound leg, got {requires:?}"
+            );
+            assert!(requires.is_empty(), "unexpected requires: {requires:?}");
+        }
+        other => panic!("expected OutLeg, got {:?}", other.kind()),
+    }
+}
+
+#[test]
+fn inbound_leg_uuid_reports_dialer_requirement() {
+    let _g = lock_mu();
+    let conf = conf_with_specs(
+        "inbound",
+        vec![
+            spec("pass"),
+            spec_with("uuid", r#"uuid = "11111111-1111-4111-8111-111111111111""#),
+        ],
+    );
+    let eng = Engine::build_leg(&conf, &reg(), bcx).unwrap();
+    match eng {
+        Engine::InLeg { requires, .. } => {
+            assert!(
+                requires.contains(&key::<Dialer>()),
+                "inbound uuid leg must report Dialer, got {requires:?}"
+            );
+            assert!(
+                !requires.contains(&key::<ConnectRequest>()),
+                "inbound uuid provides ConnectRequest itself, got {requires:?}"
+            );
+        }
+        other => panic!("expected InLeg, got {:?}", other.kind()),
+    }
+}
+
+#[test]
+fn outbound_leg_uuid_reports_connect_request_not_dialer() {
+    let _g = lock_mu();
+    let conf = conf_with_specs(
+        "outbound",
+        vec![
+            spec_with("uuid", r#"uuid = "11111111-1111-4111-8111-111111111111""#),
+            spec("fakedial"),
+        ],
+    );
+    let eng = Engine::build_leg(&conf, &reg(), bcx).unwrap();
+    match eng {
+        Engine::OutLeg { requires, .. } => {
+            assert!(
+                requires.contains(&key::<ConnectRequest>()),
+                "outbound uuid must report ConnectRequest, got {requires:?}"
+            );
+            assert!(
+                !requires.contains(&key::<Dialer>()),
+                "Dialer is internal to an outbound leg, got {requires:?}"
+            );
+        }
+        other => panic!("expected OutLeg, got {:?}", other.kind()),
+    }
 }
 
 #[test]
