@@ -19,13 +19,17 @@ resolver_mode = "Strict"
 interval = 1
 request_timeout = 2
 branch = "doh"
+domains = [
+    { domain = "dns.google", ip = "8.8.8.8" },
+]
+
 
 [[chains.inbound.layers]]
 type = "udp"
 addr = "127.0.0.1:10053"
 gc_inerval_secs = 1
 idle_timeout_secs = 30
-max_sessions = 16
+max_sessions = 1024
 
 [[chains.inbound.layers]]
 type = "forwarder"
@@ -54,4 +58,4 @@ http2 = "conf/fingerprint/chrome/v153/http2.toml"
 
 [[chains.outbound.layers]]
 type = "tcp"
-addr = "8.8.8.8:443"
+addr = "dns.google:443"

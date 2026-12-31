@@ -17,7 +17,7 @@ type = "udp"
 addr = "127.0.0.1:10053"
 gc_inerval_secs = 1
 idle_timeout_secs = 30
-max_sessions = 16
+max_sessions = 1024
 
 [[chains.inbound.layers]]
 type = "forwarder"

@@ -2,6 +2,7 @@ use super::maps::{
     DNSReq, DNSRes, DomainMode, ResolverMode, get_resolver_map, init_domain_mode, init_map,
     init_resolver_mode,
 };
+use crate::DurationSecs;
 use anyhow::{Context, Result, bail};
 use cray_core::engine::EngineKind;
 use cray_core::{
@@ -33,8 +34,8 @@ submit_docs!(
     include_str!("../../../docs/ru/dns/resolver.md")
 );
 
-fn default_request_timeout() -> u32 {
-    5
+fn default_request_timeout() -> DurationSecs {
+    DurationSecs::Secs(5)
 }
 
 #[derive(Deserialize)]
@@ -47,9 +48,9 @@ struct ConstDomain {
 struct ResolverCfg {
     domain_mode: DomainMode,
     resolver_mode: ResolverMode,
-    interval: u32,
+    interval: DurationSecs,
     #[serde(default = "default_request_timeout")]
-    request_timeout: u32,
+    request_timeout: DurationSecs,
     branch: String,
     domains: Option<Vec<ConstDomain>>,
 }
@@ -59,8 +60,13 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     if bcx.side == Side::Outbound {
         bail!("Resolver only inbound")
     }
-    if cfg.interval == 0 {
+    let interval = cfg.interval.to_duration()?;
+    if interval.is_zero() {
         bail!("resolver interval must be > 0");
+    }
+    let request_timeout = cfg.request_timeout.to_duration()?;
+    if request_timeout.is_zero() {
+        bail!("resolver request_timeout must be > 0");
     }
     init_domain_mode(cfg.domain_mode)?;
     init_resolver_mode(cfg.resolver_mode)?;
@@ -72,30 +78,19 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     if let Some(domains) = cfg.domains {
         let map = get_resolver_map()?;
         for record in domains {
-            if record.ip.is_ipv4() {
-                let domain = DNSReq::A {
+            let domain = if record.ip.is_ipv4() {
+                DNSReq::A {
                     domain: record.domain.clone(),
-                };
-                let ip = DNSRes::ConstResolved {
-                    ip: record.ip.clone(),
-                };
-                map.insert(domain, ip);
+                }
             } else {
-                let domain = DNSReq::AAAA {
+                DNSReq::AAAA {
                     domain: record.domain.clone(),
-                };
-                let ip = DNSRes::ConstResolved {
-                    ip: record.ip.clone(),
-                };
-                map.insert(domain, ip);
-            }
+                }
+            };
+            map.insert(domain, DNSRes::ConstResolved { ip: record.ip });
         }
     }
-    start_resolver(
-        Duration::from_secs(cfg.interval as u64),
-        Duration::from_secs(cfg.request_timeout.max(1) as u64),
-        eng,
-    );
+    start_resolver(interval, request_timeout, eng);
 
     Ok(Box::new(Resolver))
 }
@@ -109,6 +104,61 @@ impl Layer for Resolver {
 
     fn call<'a>(&'a self, input: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
         Box::pin(async move { Ok(Output::Skip(input)) })
+    }
+}
+
+#[cfg(test)]
+mod duration_tests {
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct Cfg {
+        interval: DurationSecs,
+        request_timeout: DurationSecs,
+    }
+
+    #[test]
+    fn duration_accepts_seconds_float_and_table() {
+        let cfg: Cfg = toml::from_str(
+            r#"
+interval = { secs = 0, nanos = 500_000_000 }
+request_timeout = 1.5
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.interval.to_duration().unwrap(),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            cfg.request_timeout.to_duration().unwrap(),
+            Duration::from_millis(1500)
+        );
+
+        let cfg: Cfg = toml::from_str(
+            r#"
+interval = 2
+request_timeout = { secs = 1, nanos = 250_000_000 }
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.interval.to_duration().unwrap(), Duration::from_secs(2));
+        assert_eq!(
+            cfg.request_timeout.to_duration().unwrap(),
+            Duration::from_millis(1250)
+        );
+    }
+
+    #[test]
+    fn duration_rejects_invalid_nanos() {
+        let cfg: Cfg = toml::from_str(
+            r#"
+interval = { secs = 0, nanos = 1_500_000_000 }
+request_timeout = 1
+"#,
+        )
+        .unwrap();
+        assert!(cfg.interval.to_duration().is_err());
     }
 }
 

@@ -1,7 +1,9 @@
+use anyhow::{Result, anyhow, bail};
 use cray_core::{Factory, Registry};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use tokio::time::Duration;
 
 pub use inventory;
 
@@ -136,5 +138,33 @@ impl Docs {
                 (name, langs)
             })
             .collect()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum DurationSecs {
+    Secs(u64),
+    SecsFloat(f64),
+    Table {
+        secs: u64,
+        #[serde(default)]
+        nanos: u32,
+    },
+}
+
+impl DurationSecs {
+    pub fn to_duration(&self) -> Result<Duration> {
+        match *self {
+            DurationSecs::Secs(secs) => Ok(Duration::from_secs(secs)),
+            DurationSecs::SecsFloat(secs) => Duration::try_from_secs_f64(secs)
+                .map_err(|e| anyhow!("invalid duration {secs}: {e}")),
+            DurationSecs::Table { secs, nanos } => {
+                if nanos >= 1_000_000_000 {
+                    bail!("duration nanos must be < 1_000_000_000, got {nanos}");
+                }
+                Ok(Duration::new(secs, nanos))
+            }
+        }
     }
 }

@@ -5,7 +5,6 @@ pub mod unix;
 
 use anyhow::{Result, anyhow, bail};
 use libc::c_void;
-
 use std::os::fd::AsRawFd;
 use std::os::fd::BorrowedFd;
 use std::sync::Arc;

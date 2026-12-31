@@ -58,9 +58,10 @@ INIT-слой, только inbound. Типовое место — первым 
 type = "resolver"
 domain_mode = "DualStack"      # OnlyIpv4 | OnlyIpv6 | DualStack
 resolver_mode = "Strict"       # Strict | Chilled
-interval = 1                   # секунды между проходами по карте (> 0, обязательно)
-request_timeout = 2            # секунды на один обмен с апстримом (дефолт 5)
+interval = 1                   # секунды или { secs, nanos }, > 0 (обязательно)
+request_timeout = 2            # секунды или { secs, nanos }, дефолт 5
 branch = "doh"                 # тег outbound-бранча ниже
+# interval/request_timeout также принимают float или { secs = N, nanos = N }
 
 # Опциональные статичные записи — отдаются вечно и никогда не перезапрашиваются:
 # domains = [
@@ -213,7 +214,7 @@ type = "udp"
 addr = "127.0.0.1:53"   # или адрес DNS в подсети TUN, например "10.0.0.1:53"
 gc_inerval_secs = 1
 idle_timeout_secs = 30
-max_sessions = 16
+max_sessions = 1024
 
 [[chains.inbound.layers]]
 type = "forwarder"

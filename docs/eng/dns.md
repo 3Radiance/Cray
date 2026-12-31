@@ -75,9 +75,10 @@ resolver loop in the background and passes the input through.
 type = "resolver"
 domain_mode = "DualStack"      # OnlyIpv4 | OnlyIpv6 | DualStack
 resolver_mode = "Strict"       # Strict | Chilled
-interval = 1                   # seconds between map sweeps (> 0, required)
-request_timeout = 2            # seconds per upstream exchange (default 5)
+interval = 1                   # seconds or { secs, nanos }, > 0 (required)
+request_timeout = 2            # seconds or { secs, nanos }, default 5
 branch = "doh"                 # tag of the outbound branch below
+# interval/request_timeout also accept floats or { secs = N, nanos = N }
 
 # Optional static entries, served forever and never re-queried:
 # domains = [
@@ -250,7 +251,7 @@ type = "udp"
 addr = "127.0.0.1:53"   # or the TUN subnet resolver address, e.g. "10.0.0.1:53"
 gc_inerval_secs = 1
 idle_timeout_secs = 30
-max_sessions = 16
+max_sessions = 1024
 
 [[chains.inbound.layers]]
 type = "forwarder"

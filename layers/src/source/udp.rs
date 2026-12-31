@@ -1,4 +1,5 @@
 use super::{get_protect, setup_protect};
+use crate::DurationSecs;
 use crate::dns::{LookupTarget, lookup_host, register_domain, strip_host_port};
 use crate::{submit_docs, submit_layer};
 use anyhow::{Context, Result, anyhow, bail};
@@ -23,8 +24,8 @@ submit_docs!("udp", "ru", include_str!("../../../docs/ru/source/udp.md"));
 #[serde(deny_unknown_fields)]
 struct UdpCfg {
     addr: Option<String>,
-    gc_inerval_secs: Option<u64>,
-    idle_timeout_secs: Option<u64>,
+    gc_inerval_secs: Option<DurationSecs>,
+    idle_timeout_secs: Option<DurationSecs>,
     max_sessions: Option<usize>,
     protect: Option<bool>,
     mode: Option<String>,
@@ -127,8 +128,8 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
             port,
             protect: cfg.protect,
             side: bcx.side,
-            gc_inerval: Some(Duration::from_secs(cfg.gc_inerval_secs.unwrap())),
-            idle_timeout: Some(Duration::from_secs(cfg.idle_timeout_secs.unwrap())),
+            gc_inerval: Some(cfg.gc_inerval_secs.unwrap().to_duration()?),
+            idle_timeout: Some(cfg.idle_timeout_secs.unwrap().to_duration()?),
             max_sessions: cfg.max_sessions,
         })),
     }
