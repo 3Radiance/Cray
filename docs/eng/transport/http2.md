@@ -64,13 +64,15 @@ The outbound `mode` selects how the virtual stream maps onto HTTP/2:
 - `tunnel` — one request for the whole connection; the request body is the
   upload direction, the response body the download direction. Headers do not
   end the stream.
-- `unary` (outbound only) — one write = one request: each `poll_send` builds a
-  fresh request with the headers from `headers`, sends the whole buffer as the
-  body with `END_STREAM`, and queues the response future. Each read returns the
-  first queued response (FIFO): a non-2xx status or an empty body is a read
-  error. This fits request/response protocols such as DNS-over-HTTPS, where the
-  transport must not know anything about messages. Inbound only supports
-  `tunnel`.
+- `unary` (outbound only) — exposes a `Datagram` endpoint (`STREAM_DGRAM`): one
+  message = one request. Each `poll_send` builds a fresh request with the headers
+  from `headers`, sends the whole message as the body with `END_STREAM`, and
+  queues the response future. Each `poll_recv` returns the first queued response
+  as one whole message (FIFO): a non-2xx status or an empty body is an error; a
+  response larger than the receive buffer is an error and the whole message is
+  dropped, never split across calls. This fits request/response protocols such
+  as DNS-over-HTTPS and makes message boundaries a property of the layer type.
+  Inbound only supports `tunnel`.
 
 ## Layer parameters
 
@@ -392,8 +394,8 @@ content-type = "text/html; charset=utf-8"
 In `tunnel` mode bodies stream in both directions and are never buffered as a
 whole. One tunnel is one HTTP/2 stream, and one HTTP/2 connection carries one
 tunnel from the outbound for now (multiplexing several tunnels over one
-connection is planned). In `unary` mode each write is its own short-lived
-stream and reads drain the queued responses in order — see above.
+connection is planned). In `unary` mode each message send is its own short-lived
+stream and each receive returns one whole queued response in order — see above.
 
 The outbound does not wait for the response headers before the first write.
 They are read lazily on the first read from the stream, so a protocol that

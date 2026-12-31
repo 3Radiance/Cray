@@ -2,14 +2,14 @@
 
 Cray resolves names through its own DNS layer instead of the system
 resolver. One component talks to upstream DNS (in the examples below over
-HTTP/2 DoH, wrapped by `dgram-bridge`), the others only read the shared map it
+HTTP/2 DoH in unary mode, which exposes a `Datagram` endpoint), the others only read the shared map it
 fills.
 
 ## Who owns what
 
 | Piece | Role |
 |---|---|
-| `resolver` layer (`Ports::INIT`) | The **sole upstream DNS client**. On build it initializes the global map/modes and spawns the resolver loop, which owns one datagram endpoint through the outbound branch named by `branch` (send/recv; for DoH the branch starts with `dgram-bridge` to wrap the HTTP/2 stream) and fills the map. |
+| `resolver` layer (`Ports::INIT`) | The **sole upstream DNS client**. On build it initializes the global map/modes and spawns the resolver loop, which owns one datagram endpoint through the outbound branch named by `branch` (send/recv; for DoH the branch starts with unary HTTP/2, which exposes the datagram endpoint) and fills the map. |
 | `forwarder` layer (`Ports::TERMINAL_DGRAM`) | Serves DNS clients from the map. Never talks upstream: on a miss it registers the name as pending and waits for the resolver to fill and wake it. |
 | `lookup_host()` / `register_domain()` (`layers/src/dns/mod.rs`) | Public API for other layers (`tcp`, `udp`, …) that need a destination IP (and optionally ECH) without speaking DNS wire format. |
 | Global map + modes (`layers/src/dns/maps.rs`) | `DashMap<DNSReq, DNSRes>` plus the two mode singletons. Initialized once by the resolver layer's `build()`. |
@@ -20,7 +20,7 @@ Data flow for a cold name:
 client query ──▶ forwarder ──miss──▶ map[req] = NonResolved { wakers }
                     ▲                      │ resolver loop picks it up
                     │                      ▼
-                    └── wake ◀── map[req] = Resolved ── DoH branch (dgram-bridge→http2 unary→tls→tcp)
+                    └── wake ◀── map[req] = Resolved ── DoH branch (http2 unary→tls→tcp)
 ```
 
 Identical concurrent questions coalesce: they all register wakers on the
@@ -87,17 +87,14 @@ branch = "doh"                 # tag of the outbound branch below
 
 The resolver itself is transport-agnostic: it talks to its `branch` through a
 datagram endpoint (`send`/`recv`), not a stream. For DoH the branch is a plain
-outbound pipeline written top-down, with `dgram-bridge` first to wrap the
-unary HTTP/2 stream into a datagram endpoint: `dgram-bridge → http2 unary → tls
-→ tcp`. One POST per query, responses read back in order:
+outbound pipeline written top-down: `http2 unary → tls → tcp`. The unary
+HTTP/2 layer exposes a `Datagram` endpoint (`STREAM_DGRAM`) itself: one message
+= one POST per query, one response = one message, read back in order:
 
 ```toml
 [[chains]]
 name = "doh"
 tag = "doh"
-
-[[chains.outbound.layers]]
-type = "dgram-bridge"
 
 [[chains.outbound.layers]]
 type = "http2"
@@ -149,9 +146,6 @@ domains = [
 [[chains]]
 name = "doh"
 tag = "doh"
-
-[[chains.outbound.layers]]
-type = "dgram-bridge"
 
 [[chains.outbound.layers]]
 type = "http2"
@@ -224,9 +218,6 @@ tags = ["dns-worker"]
 [[chains]]
 name = "doh"
 tag = "doh"
-
-[[chains.outbound.layers]]
-type = "dgram-bridge"
 
 [[chains.outbound.layers]]
 type = "http2"

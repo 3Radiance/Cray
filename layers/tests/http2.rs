@@ -430,7 +430,7 @@ async fn run_unary_echo_server(wire: tokio::io::DuplexStream) {
     }
 }
 
-async fn unary_client_stream(fp: &str, hdr: &str, wire: tokio::io::DuplexStream) -> BoxedStream {
+async fn unary_client_stream(fp: &str, hdr: &str, wire: tokio::io::DuplexStream) -> BoxedDatagram {
     let client_layer = build_http2(
         "127.0.0.1",
         "/dns",
@@ -447,8 +447,8 @@ async fn unary_client_stream(fp: &str, hdr: &str, wire: tokio::io::DuplexStream)
         .await
         .expect("client handshake")
     {
-        Output::Stream(s) => s,
-        _ => panic!("expected Output::Stream"),
+        Output::Datagram(s) => s,
+        _ => panic!("expected Output::Datagram"),
     }
 }
 
@@ -472,9 +472,10 @@ async fn test_http2_unary_single_request_response() {
 
     let mut stream = unary_client_stream(fp_str, hdr_str, client_wire).await;
     let query = b"\x12\x34\x01\x00query-payload";
-    stream.write_all(query).await.expect("write query");
+    stream.send(query).await.expect("send query");
     let mut buf = vec![0u8; query.len()];
-    stream.read_exact(&mut buf).await.expect("read answer");
+    let n = stream.recv(&mut buf).await.expect("recv answer");
+    assert_eq!(n, query.len());
     assert_eq!(&buf, query, "unary answer must equal the query echo");
 }
 
@@ -487,9 +488,10 @@ async fn test_http2_unary_sequential_responses_in_order() {
 
     let mut stream = unary_client_stream(fp_str, hdr_str, client_wire).await;
     for query in [b"first-query".as_slice(), b"second-query-longer".as_slice()] {
-        stream.write_all(query).await.expect("write query");
+        stream.send(query).await.expect("send query");
         let mut buf = vec![0u8; query.len()];
-        stream.read_exact(&mut buf).await.expect("read answer");
+        let n = stream.recv(&mut buf).await.expect("recv answer");
+        assert_eq!(n, query.len());
         assert_eq!(&buf, query, "answers must come back in request order");
     }
 }
@@ -513,11 +515,11 @@ async fn test_http2_unary_non200_is_read_error() {
     });
 
     let mut stream = unary_client_stream(fp_str, hdr_str, client_wire).await;
-    stream.write_all(b"query").await.expect("write query");
+    stream.send(b"query").await.expect("send query");
     let mut buf = [0u8; 5];
     assert!(
-        stream.read_exact(&mut buf).await.is_err(),
-        "non-200 unary response must surface as a read error"
+        stream.recv(&mut buf).await.is_err(),
+        "non-200 unary response must surface as a receive error"
     );
 }
 
@@ -549,15 +551,40 @@ async fn test_http2_unary_multiframe_response_glued_into_one_read() {
     });
 
     let mut stream = unary_client_stream(fp_str, hdr_str, client_wire).await;
-    stream.write_all(b"query").await.expect("write query");
-    // One read() must return the whole glued response, not just frame 1.
+    stream.send(b"query").await.expect("send query");
+    // One recv() must return the whole glued response, not just frame 1.
     let mut buf = vec![0u8; 11];
-    let n = tokio::time::timeout(std::time::Duration::from_secs(3), stream.read(&mut buf))
+    let n = tokio::time::timeout(std::time::Duration::from_secs(3), stream.recv(&mut buf))
         .await
-        .expect("read timed out")
-        .expect("read answer");
-    assert_eq!(n, 11, "one read must return the glued response");
+        .expect("recv timed out")
+        .expect("recv answer");
+    assert_eq!(n, 11, "one recv must return the glued response");
     assert_eq!(&buf, b"hello-world");
+}
+
+#[tokio::test]
+async fn test_http2_unary_small_buffer_is_error_not_split() {
+    let (fp, hdr) = dns_headers("unary-small-buf");
+    let (fp_str, hdr_str) = (fp.to_str().unwrap(), hdr.to_str().unwrap());
+    let (client_wire, server_wire) = duplex(1 << 20);
+    tokio::spawn(async move { run_unary_echo_server(server_wire).await });
+
+    let mut dgram = unary_client_stream(fp_str, hdr_str, client_wire).await;
+    dgram.send(b"hello").await.expect("send query");
+    let mut small = [0u8; 2];
+    let err = dgram
+        .recv(&mut small)
+        .await
+        .expect_err("oversized datagram must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+    // The oversized response was dropped as one message; the next response
+    // is delivered whole and not glued to its tail.
+    dgram.send(b"ok").await.expect("send second query");
+    let mut buf = [0u8; 2];
+    let n = dgram.recv(&mut buf).await.expect("recv second answer");
+    assert_eq!(n, 2);
+    assert_eq!(&buf, b"ok");
 }
 
 #[tokio::test]
@@ -599,17 +626,15 @@ async fn test_http2_unary_get_sends_no_body() {
         .await
         .expect("client handshake")
     {
-        Output::Stream(s) => s,
-        _ => panic!("expected Output::Stream"),
+        Output::Datagram(s) => s,
+        _ => panic!("expected Output::Datagram"),
     };
-    stream.write_all(b"ignored").await.expect("write");
+    stream.send(b"ignored").await.expect("send");
     let mut buf = [0u8; 2];
-    tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        stream.read_exact(&mut buf),
-    )
-    .await
-    .expect("read timed out")
-    .expect("read answer");
+    let n = tokio::time::timeout(std::time::Duration::from_secs(3), stream.recv(&mut buf))
+        .await
+        .expect("recv timed out")
+        .expect("recv answer");
+    assert_eq!(n, 2);
     assert_eq!(&buf, b"ok");
 }

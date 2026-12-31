@@ -36,8 +36,6 @@ name = "doh"
 tag = "doh"
 
 # Resolver consumes a datagram endpoint; wrap the stream-based DoH branch.
-[[chains.outbound.layers]]
-type = "dgram-bridge"
 
 [[chains.outbound.layers]]
 type = "http2"

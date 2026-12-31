@@ -5,8 +5,8 @@ use crate::profiles::{
 use anyhow::{Result, anyhow, bail};
 use bytes::Bytes;
 use cray_core::{
-    BoxFuture, BoxedIncomingStream, BoxedStream, BuildCx, Cx, IncomingStream as CoreIncoming,
-    Input, Layer, Output, Ports, Side, log_tag,
+    AsyncDatagramRead, AsyncDatagramWrite, BoxFuture, BoxedIncomingStream, BoxedStream, BuildCx,
+    Cx, IncomingStream as CoreIncoming, Input, Layer, Output, Ports, Side, log_tag,
 };
 use http::{HeaderMap, Method, Request, Response};
 use http2::client::{ResponseFuture, SendRequest};
@@ -115,7 +115,7 @@ fn headers_for(path: Option<&str>) -> Result<Arc<HttpHeadersConfig>> {
     }
 }
 
-async fn client_handshake(wire: BoxedStream, h2: &H2) -> Result<BoxedStream> {
+async fn client_handshake(wire: BoxedStream, h2: &H2) -> Result<Output> {
     let sock = match h2.mode {
         Mode::Tunnel => tunnel_handshake(wire, h2).await?,
         Mode::Unary => unary_handshake(wire, h2).await?,
@@ -123,7 +123,7 @@ async fn client_handshake(wire: BoxedStream, h2: &H2) -> Result<BoxedStream> {
     Ok(sock)
 }
 
-async fn tunnel_handshake(wire: BoxedStream, h2: &H2) -> Result<BoxedStream> {
+async fn tunnel_handshake(wire: BoxedStream, h2: &H2) -> Result<Output> {
     let profile = h2.profile.as_deref().expect("checked at build");
     log_tag!(
         trace,
@@ -160,13 +160,13 @@ async fn tunnel_handshake(wire: BoxedStream, h2: &H2) -> Result<BoxedStream> {
         h2.authority,
         h2.path
     );
-    Ok(Box::pin(ChunkStream::new(
+    Ok(Output::Stream(Box::pin(ChunkStream::new(
         H2Rx::Pending(resp_fut),
         H2Tx(send_stream),
-    )))
+    ))))
 }
 
-async fn unary_handshake(wire: BoxedStream, h2: &H2) -> Result<BoxedStream> {
+async fn unary_handshake(wire: BoxedStream, h2: &H2) -> Result<Output> {
     let profile = h2.profile.as_deref().expect("checked at build");
     log_tag!(
         trace,
@@ -194,7 +194,7 @@ async fn unary_handshake(wire: BoxedStream, h2: &H2) -> Result<BoxedStream> {
         headers,
     );
 
-    Ok(Box::pin(ChunkStream::new(u.clone(), u)))
+    Ok(Output::Datagram(Box::pin(UnaryDatagram::new(u))))
 }
 
 struct UnaryIo {
@@ -366,6 +366,58 @@ impl ChunkTx for Unary {
     }
 }
 
+struct UnaryDatagram {
+    inner: Unary,
+}
+
+impl UnaryDatagram {
+    pub fn new(inner: Unary) -> Self {
+        Self { inner }
+    }
+}
+
+impl AsyncDatagramRead for UnaryDatagram {
+    fn poll_recv(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match ready!(self.inner.poll_chunk(cx))? {
+            Some(data) => {
+                if data.len() > buf.remaining() {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "unary datagram too large: {} > remaining {}",
+                            data.len(),
+                            buf.remaining()
+                        ),
+                    )));
+                }
+                buf.put_slice(&data);
+                Poll::Ready(Ok(()))
+            }
+            None => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "unary datagram closed",
+            ))),
+        }
+    }
+}
+
+impl AsyncDatagramWrite for UnaryDatagram {
+    fn poll_send(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<()>> {
+        let n = ready!(self.inner.poll_send(cx, buf))?;
+        if n != buf.len() {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                format!("unary short send: {n} of {}", buf.len()),
+            )));
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
 fn io_err(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::Other, e)
 }
@@ -516,7 +568,10 @@ async fn server_handshake(plain: BoxedStream, h2: &H2) -> Result<BoxedIncomingSt
 impl Layer for H2 {
     fn ports(&self) -> Ports {
         match self.side {
-            Side::Outbound => Ports::WRAP,
+            Side::Outbound => match self.mode {
+                Mode::Tunnel => Ports::WRAP,
+                Mode::Unary => Ports::STREAM_DGRAM,
+            },
             Side::Inbound => Ports::ACCEPT,
         }
     }
@@ -530,7 +585,7 @@ impl Layer for H2 {
             let stream = input.stream()?;
             match self.side {
                 Side::Inbound => Ok(Output::Streams(server_handshake(stream, self).await?)),
-                Side::Outbound => Ok(Output::Stream(client_handshake(stream, self).await?)),
+                Side::Outbound => Ok(client_handshake(stream, self).await?),
             }
         })
     }

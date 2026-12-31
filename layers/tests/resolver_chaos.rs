@@ -9,6 +9,7 @@ use anyhow::Result;
 use cray_core::{
     AppConfig, BoxFuture, BuildCx, Cx, Engine, Input, Layer, Output, Port, Ports, Registry, Side,
 };
+use cray_core::{AsyncDatagramReadExt, AsyncDatagramWriteExt, DatagramDuplex};
 use cray_layers::dns::maps::{DNSReq, DNSRes, get_resolver_map, init_map};
 use cray_layers::dns::resolver::start_resolver;
 use hickory_proto::op::{Message, ResponseCode};
@@ -21,7 +22,6 @@ use hickory_proto::rr::rdata::{A, AAAA, HTTPS, SVCB};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 use tokio::time::{Duration, Instant};
 
 const ECH: [u8; 3] = [0xAA, 0xBB, 0xCC];
@@ -76,16 +76,16 @@ fn build_fakedoh(_: &toml::Table, _: &BuildCx) -> Result<Box<dyn Layer>> {
 
 impl Layer for FakeDoh {
     fn ports(&self) -> Ports {
-        Ports::SOURCE
+        Ports::SOURCE_DGRAM
     }
 
     fn call<'a>(&'a self, _i: Input, _cx: &'a mut Cx) -> BoxFuture<'a, Result<Output>> {
         Box::pin(async move {
-            let (client, mut server) = duplex(8192);
+            let (client, mut server) = DatagramDuplex::new(64);
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 loop {
-                    let Ok(n) = server.read(&mut buf).await else {
+                    let Ok(n) = server.recv(&mut buf).await else {
                         break;
                     };
                     if n == 0 {
@@ -103,11 +103,7 @@ impl Layer for FakeDoh {
 
                     if first && mode == GARBAGE_ONCE {
                         // Unparseable wire garbage, then keep serving.
-                        if server
-                            .write_all(&[0xDE, 0xAD, 0xBE, 0xEF, 0x42])
-                            .await
-                            .is_err()
-                        {
+                        if server.send(&[0xDE, 0xAD, 0xBE, 0xEF, 0x42]).await.is_err() {
                             break;
                         }
                         continue;
@@ -154,12 +150,12 @@ impl Layer for FakeDoh {
                             _ => {}
                         }
                     }
-                    if server.write_all(&resp.to_vec().unwrap()).await.is_err() {
+                    if server.send(&resp.to_vec().unwrap()).await.is_err() {
                         break;
                     }
                 }
             });
-            Ok(Output::Stream(Box::pin(client)))
+            Ok(Output::Datagram(Box::pin(client)))
         })
     }
 }
@@ -171,14 +167,11 @@ fn fake_engine() -> Arc<Engine> {
 name = "dns-test"
 tag = "dns-test"
 [[chains.outbound.layers]]
-type = "dgram-bridge"
-[[chains.outbound.layers]]
 type = "fakedoh"
 "#,
     )
     .unwrap();
     let mut reg = Registry::new();
-    reg.add("dgram-bridge", cray_layers::bridge::dgram_bridge::build);
     reg.add("fakedoh", build_fakedoh);
     let eng = Engine::build_branch(&cfg.chains[0], &reg, |side: Side| BuildCx {
         side,

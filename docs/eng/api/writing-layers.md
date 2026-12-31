@@ -53,7 +53,7 @@ Every layer consists of **three parts**:
 | **`build()` function** | Factory that parses config and constructs the layer |
 
 All real layers live in `layers/src`, grouped by kind:
-`transport/`, `proxy/`, `protocol/`, `wrappers/`, `bridge/`, `source/` (`tcp.rs`,
+`transport/`, `proxy/`, `protocol/`, `wrappers/`, `source/` (`tcp.rs`,
 `unix.rs`, `udp.rs`, `tun.rs`), plus `dispatch.rs` and `router.rs` at the crate root.
 
 ## Step-by-step: the `fragment` layer
@@ -393,7 +393,8 @@ for layer authors:
   map and modes and spawns the resolver loop — the sole upstream DNS
   client. It owns one outbound branch (`branch = "..."`) that yields a
   datagram endpoint (`send`/`recv`); for DoH the branch starts with
-  `dgram-bridge` (`dgram-bridge → http2 unary → tls → tcp`) and it fills
+  unary HTTP/2 (`http2 unary → tls → tcp`), which exposes a `Datagram`
+  endpoint, and it fills
   `DashMap<DNSReq, DNSRes>` in `layers/src/dns/maps.rs`.
 - **The `forwarder` layer** (terminal datagram) only *serves* the map:
   it parses a client query, answers from the slot when present, and on

@@ -26,7 +26,6 @@ where
         .transpose()
 }
 
-pub mod bridge;
 pub mod crypto;
 pub mod dispatch;
 pub mod dns;
