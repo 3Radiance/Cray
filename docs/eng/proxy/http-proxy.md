@@ -51,5 +51,5 @@ Sends `CONNECT <addr> HTTP/1.1` with a matching `Host` header through the previo
 ## Notes
 
 - Inbound, the parsed target is what downstream protocol layers (e.g. `uuid` outbound) read from `Cx` to address their framing — `http-proxy` itself does not dial.
-- Registering the target domain early (`register_domain`) warms the internal DNS cache before the dial happens; see [dns.md](../dns.md).
+- Registering the target domain early (`register_domain`) warms the internal DNS cache before the dial happens; see [dns.md](../core/dns.md).
 - Behavior is covered by `layers/tests/http_proxy.rs`.

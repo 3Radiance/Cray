@@ -36,4 +36,4 @@ addr = "8.8.8.8:53"
 - Inbound without any of `addr` / `gc_inerval_secs` / `idle_timeout_secs` / `max_sessions` fails the build.
 - Each `(peer_addr, peer_port)` pair is a separate virtual session, so a browser doing parallel DNS lookups can exhaust a small `max_sessions` cap quickly; dropped newcomers are not queued, so clients fall back to retries/timeouts.
 - `protect` inbound is a build error.
-- This layer is the datagram source/listener the internal DNS `forwarder` sits on top of — see [dns.md](dns.md).
+- This layer is the datagram source/listener the internal DNS `forwarder` sits on top of — see [dns.md](../core/dns.md).

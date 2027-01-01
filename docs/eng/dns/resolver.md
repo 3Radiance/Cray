@@ -1,6 +1,6 @@
 # `resolver` layer
 
-INIT layer that initializes the global DNS map/modes and spawns the resolver loop — the **sole upstream DNS client** in the process. It owns one outbound branch that yields a datagram endpoint (`send`/`recv`); for DoH the branch starts with unary HTTP/2 (written top-down: `http2 unary → tls → tcp`), which exposes a `Datagram` endpoint and fills the shared bounded map (`BoundedDashMap<DNSReq, DNSRes>`) that `forwarder` and other layers read. Full mechanics (modes, map, retries, TTL): see [dns.md](../dns.md).
+INIT layer that initializes the global DNS map/modes and spawns the resolver loop — the **sole upstream DNS client** in the process. It owns one outbound branch that yields a datagram endpoint (`send`/`recv`); for DoH the branch starts with unary HTTP/2 (written top-down: `http2 unary → tls → tcp`), which exposes a `Datagram` endpoint and fills the shared bounded map (`BoundedDashMap<DNSReq, DNSRes>`) that `forwarder` and other layers read. Full mechanics (modes, map, retries, TTL): see [dns.md](../core/dns.md).
 
 - **Ports:** `INIT` (`Nothing → Nothing`)
 - **Side:** inbound only; building it outbound fails.
@@ -10,7 +10,7 @@ INIT layer that initializes the global DNS map/modes and spawns the resolver loo
 | Field | Required | Meaning |
 |---|---|---|
 | `domain_mode` | yes | Which address families are served: `OnlyIpv4` (A records), `OnlyIpv6` (AAAA records), `DualStack` (plain lookups ask A+AAAA and prefer A, then AAAA; with ECH requested, HTTPS records take over). |
-| `resolver_mode` | yes | Failure policy: `Strict` (no fallback — a failed resolution is an error) or `Chilled` (fall back to the system resolver). See [dns.md](../dns.md) Modes. |
+| `resolver_mode` | yes | Failure policy: `Strict` (no fallback — a failed resolution is an error) or `Chilled` (fall back to the system resolver). See [dns.md](../core/dns.md) Modes. |
 | `interval` | no (default `1`) | Tick interval; seconds (integer or float) or `{ secs = N, nanos = N }`; must be `> 0`. |
 | `request_timeout` | no (default `5`) | Per-query upstream exchange timeout; seconds (integer or float) or `{ secs = N, nanos = N }`; must be `> 0`. |
 | `gc_interval` | no (default `3`) | GC sweep interval; same duration format; must be `> 0`. |

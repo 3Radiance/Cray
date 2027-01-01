@@ -29,4 +29,4 @@ type = "tcp"          # no addr: dial the ConnectRequest target
 ## Notes
 
 - `protect` in an inbound config is a build error.
-- The DoH branch of the internal DNS must use an IP literal (e.g. `8.8.8.8:443`): resolving its own host through the resolver would deadlock. See [dns.md](dns.md).
+- The DoH branch of the internal DNS must use an IP literal (e.g. `8.8.8.8:443`): resolving its own host through the resolver would deadlock. See [dns.md](../core/dns.md).
