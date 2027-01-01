@@ -6,7 +6,7 @@ use cray_layers::{Docs, register_docs};
 pub static GITHUB_URL: &str = "https://github.com/3Radiance/Cray";
 
 #[derive(Parser)]
-#[command(version)]
+#[command(version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("CRAY_GIT"), ")"))]
 struct Args {
     /// Config to run (or the single config to validate with --check).
     #[arg(long, short)]
