@@ -8,8 +8,8 @@ Both streams are correlated on the server using a unique, random 32-character he
 
 The layer has two modes, selected by the required `mode` parameter:
 
-- **`StreamUp`** — the upload is a single long-lived `POST` whose body is streamed. Lowest overhead, but it needs a path that does not buffer request bodies (see [Behind a CDN or reverse proxy](#behind-a-cdn-or-reverse-proxy)).
-- **`PacketUp`** — every chunk of the upload is sent as its own short `POST` carrying a sequence number, and the server puts the packets back in order. Slower, but it works through intermediaries that buffer request bodies (for example a CDN).
+- **`StreamUP`** — the upload is a single long-lived `POST` whose body is streamed. Lowest overhead, but it needs a path that does not buffer request bodies (see [Behind a CDN or reverse proxy](#behind-a-cdn-or-reverse-proxy)).
+- **`PacketUP`** — every chunk of the upload is sent as its own short `POST` carrying a sequence number, and the server puts the packets back in order. Slower, but it works through intermediaries that buffer request bodies (for example a CDN).
 
 ---
 
@@ -39,9 +39,9 @@ The `xhttp2` layer **does not hardcode the header name** used for the Session ID
 
 ---
 
-## Sequence Number Header (`$seq`, PacketUp only)
+## Sequence Number Header (`$seq`, PacketUP only)
 
-In `PacketUp` mode the headers profile must also map a header to the special value `"$seq"` in the uplink leg. The client replaces it with the packet's sequence number (a decimal `u64`, starting at `0` and growing by one per `POST`); the server uses it to restore the order:
+In `PacketUP` mode the headers profile must also map a header to the special value `"$seq"` in the uplink leg. The client replaces it with the packet's sequence number (a decimal `u64`, starting at `0` and growing by one per `POST`); the server uses it to restore the order:
 
 ```toml
 [uplink.http_headers]
@@ -51,7 +51,7 @@ In `PacketUp` mode the headers profile must also map a header to the special val
 
 - The header name is arbitrary, just like for `$id`.
 - Only the uplink leg carries it; the `GET` has no sequence number.
-- **Build check (PacketUp):** both sides require **both** `$id` and `$seq` headers on the uplink leg (plus `$id` on the downlink); a profile missing either fails the layer build (`XHTTP2 needs a header with the value $seq (POST / uplink)`). Keep both sides' headers profiles in sync.
+- **Build check (PacketUP):** both sides require **both** `$id` and `$seq` headers on the uplink leg (plus `$id` on the downlink); a profile missing either fails the layer build (`XHTTP2 needs a header with the value $seq (POST / uplink)`). Keep both sides' headers profiles in sync.
 - A request with a missing or non-numeric `seq` is rejected like any other malformed request (see [Rejections](#rejections)).
 
 ---
@@ -84,7 +84,7 @@ path = "/tun"
 method = "POST"
 config = "conf/fingerprint/chrome/v153/http2.toml"   # fingerprint: SETTINGS, priorities
 headers = "conf/xhttp2-headers.toml"                  # headers + uplink/downlink legs
-mode = "PacketUp"   # or "StreamUp"
+mode = "PacketUP"   # or "StreamUP"
 
 [[chains.outbound.layers]]
 type = "tls"
@@ -122,7 +122,7 @@ path = "/tun"
 method = "POST"
 config = "conf/fingerprint/chrome/v153/http2.toml"
 headers = "conf/xhttp2-headers.toml"
-mode = "PacketUp"
+mode = "PacketUP"
 
 [[chains.inbound.layers]]
 type = "uuid"
@@ -141,7 +141,7 @@ type = "tcp"          # no addr: dials the target parsed by uuid
 | `method` | string | Required. HTTP method for uplink (`POST`, `PUT`, etc.). Downlink leg always uses `GET`. |
 | `config` | string | Required. Path to the fingerprint profile (`Http2Config`: SETTINGS, priorities, pseudo-header order) — the same format the `http2` layer uses, built by the shared fingerprint builder. |
 | `headers` | string | Required. Path to the headers profile (`Xh2HeadersConfig`): request/response/reject headers plus the `[uplink]`/`[downlink]` legs. Both sides need it to identify the Session ID header. |
-| `mode` | string | Required. `StreamUp` or `PacketUp` (case-sensitive). Must be the same on client and server. A missing or unknown value fails layer configuration (`need mode` / `unknown mode <value>`). |
+| `mode` | string | Required. `StreamUP` or `PacketUP` (case-sensitive, deserialized by variant name). Must be the same on client and server. A missing field or unknown value fails layer configuration (`missing field \`mode\`` / `unknown variant ..., expected \`StreamUP\` or \`PacketUP\``). |
 
 ---
 
@@ -234,7 +234,7 @@ layer's headers file (a single common set, no uplink/downlink split; see
 
 ---
 
-## Architecture: StreamUp
+## Architecture: StreamUP
 
 ```
 Client (Outbound)                                        Server (Inbound)
@@ -254,7 +254,7 @@ Client (Outbound)                                        Server (Inbound)
 
 ---
 
-## Architecture: PacketUp
+## Architecture: PacketUP
 
 ```
 Client (Outbound)                                           Server (Inbound)
@@ -271,13 +271,13 @@ Client (Outbound)                                           Server (Inbound)
 - The client sends the `GET` once. The server answers `200` immediately (headers from `[downlink.response]`) and streams the whole download in that response body; it never waits for a `POST`.
 - Every write is cut into pieces of at most 16 KiB. Each piece is its own `POST` with its own `seq` and a closed request body (`END_STREAM`). Concurrency is bounded by HTTP/2 `max_concurrent_streams`: before the next `POST` the client waits for a free stream slot.
 - The server keeps one session per `sid` in a process-wide table, so the `POST`s and the `GET` of one session may arrive on different HTTP/2 connections (this is what happens behind a reverse proxy that opens a connection per request).
-- A background GC sweeps the session table every 15 seconds and removes sessions whose last activity is older than 30 seconds; sessions with an attached `GET` are never removed while the `GET` lives. In `StreamUp` the pairing table is swept the same way: a half without its pair is dropped after the timeout, a delivered pair at once.
+- A background GC sweeps the session table every 15 seconds and removes sessions whose last activity is older than 30 seconds; sessions with an attached `GET` are never removed while the `GET` lives. In `StreamUP` the pairing table is swept the same way: a half without its pair is dropped after the timeout, a delivered pair at once.
 - Packets go through a per-session reorder buffer, bounded at 100 pending packets by default: a packet with the expected `seq` is delivered at once together with every consecutive packet already buffered; a packet from the future is buffered until the gap is filled, and past the cap it is rejected (`Full`) and the session is dropped. The session table itself has no count limit by design — the background GC above is what bounds it.
 - The server answers a `POST` with an empty `200` only after its packet has been accepted by the reorder buffer.
 - End of stream: the client sends a `POST` with an empty body and the next `seq` (FIN). After all earlier data is delivered, the server closes the session and the read side sees EOF.
 - Errors: a missing `seq`, or a body larger than 16 KiB, is rejected with `reject_status`. A duplicate or already delivered `seq` is acknowledged with `200` and dropped, so client retries are safe (idempotent).
 
-### PacketUp reliability (client retries)
+### PacketUP reliability (client retries)
 
 Every uplink `POST` is acknowledged: the server answers `200` once the packet
 is accepted by the reorder buffer. The client logs each packet by short session
@@ -306,7 +306,7 @@ len=..`), so a lost packet is visible in the logs.
 
 An intermediary can break each leg in its own way. Notes from running `xhttp2` behind Cloudflare → nginx → Cray:
 
-- **Buffered request bodies (`StreamUp`).** A CDN may hold a `POST` body until it ends, so the server never sees the stream. `content-type = "application/grpc"` on the uplink `POST` (with gRPC enabled on the CDN) makes Cloudflare stream it. Put it **only** into `[uplink.http_headers]`: on the `GET` it makes the request look like broken gRPC and the `GET` never reaches the origin. If the CDN buffers anyway, use `PacketUp`.
+- **Buffered request bodies (`StreamUP`).** A CDN may hold a `POST` body until it ends, so the server never sees the stream. `content-type = "application/grpc"` on the uplink `POST` (with gRPC enabled on the CDN) makes Cloudflare stream it. Put it **only** into `[uplink.http_headers]`: on the `GET` it makes the request look like broken gRPC and the `GET` never reaches the origin. If the CDN buffers anyway, use `PacketUP`.
 - **Caching of the `GET`.** A CDN caches by file extension (Cloudflare caches `.css` and similar by default) and the cache key is just the URL, so your `x-session-id` does not matter: a cached copy is served and the tunnel `GET` never reaches the server. The symptom is that `POST`s arrive and the `GET` does not. To prevent it:
   - answer the `GET` with `cache-control: no-store` (`[downlink.response.http_headers]`);
   - never serve a cacheable decoy (`max-age`, `immutable`) from the same URL: any visitor without a session would put it into the CDN cache;

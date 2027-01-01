@@ -1,5 +1,5 @@
 # 04 - xhttp2 tunnel client with internal DNS, no DNS leaks.
-# App traffic: http-proxy (10810) -> uuid+xhttp2(PacketUp)+tls+tcp.
+# App traffic: http-proxy (10810) -> uuid+xhttp2(PacketUP)+tls+tcp.
 # DNS clients query the forwarder leg (udp 10053 -> forwarder), which
 # answers only from the resolver map. The resolver loop is the only
 # DoH client and runs in Strict mode: no system/ISP resolver is ever
@@ -45,7 +45,7 @@ type = "xhttp2"
 path = "/tun"
 host = "domain.com"
 method = "POST"
-mode = "PacketUp"
+mode = "PacketUP"
 config = "conf/fingerprint/chrome/v153/http2.toml"
 headers = "conf/xhttp2-headers.toml"
 
@@ -86,7 +86,7 @@ type = "http2"
 host = "dns.google"
 path = "/dns-query"
 method = "POST"
-mode = "unary"
+mode = "Unary"
 config = "conf/fingerprint/chrome/v153/http2.toml"
 headers = "conf/dns-headers.toml"
 

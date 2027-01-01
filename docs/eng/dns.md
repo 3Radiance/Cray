@@ -105,7 +105,7 @@ type = "http2"
 host = "dns.google"
 path = "/dns-query"
 method = "POST"
-mode = "unary"
+mode = "Unary"
 config = "./conf/fingerprint/chrome/v153/http2.toml"
 headers = "./conf/dns-headers.toml"   # application/dns-message
 
@@ -159,7 +159,7 @@ type = "http2"
 host = "dns.google"
 path = "/dns-query"
 method = "POST"
-mode = "unary"
+mode = "Unary"
 config = "./conf/fingerprint/chrome/v153/http2.toml"
 headers = "./conf/dns-headers.toml"   # application/dns-message
 
@@ -241,7 +241,7 @@ type = "http2"
 host = "dns.google"
 path = "/dns-query"
 method = "POST"
-mode = "unary"
+mode = "Unary"
 config = "./conf/fingerprint/chrome/v153/http2.toml"
 headers = "./conf/dns-headers.toml"
 

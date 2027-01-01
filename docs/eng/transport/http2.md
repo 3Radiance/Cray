@@ -61,10 +61,10 @@ window).
 
 The outbound `mode` selects how the virtual stream maps onto HTTP/2:
 
-- `tunnel` — one request for the whole connection; the request body is the
+- `Tunnel` — one request for the whole connection; the request body is the
   upload direction, the response body the download direction. Headers do not
   end the stream.
-- `unary` (outbound only) — exposes a `Datagram` endpoint (`STREAM_DGRAM`): one
+- `Unary` (outbound only) — exposes a `Datagram` endpoint (`STREAM_DGRAM`): one
   message = one request. Each `poll_send` builds a fresh request with the headers
   from `headers`, sends the whole message as the body with `END_STREAM`, and
   queues the response future. Each `poll_recv` returns the first queued response
@@ -72,7 +72,7 @@ The outbound `mode` selects how the virtual stream maps onto HTTP/2:
   response larger than the receive buffer is an error and the whole message is
   dropped, never split across calls. This fits request/response protocols such
   as DNS-over-HTTPS and makes message boundaries a property of the layer type.
-  Inbound only supports `tunnel`.
+  Inbound only supports `Tunnel`.
 
 ## Layer parameters
 
@@ -85,7 +85,7 @@ type = "http2"
 path = "/tun"
 host = "example.com"
 method = "POST"
-mode = "tunnel"          # or "unary" (outbound only)
+mode = "Tunnel"          # or "Unary" (outbound only)
 config = "./http2.toml"  # fingerprint: SETTINGS, priorities, pseudo-headers
 headers = "./http-headers.toml"  # optional: request/response/reject headers
 ```
@@ -97,7 +97,7 @@ headers = "./http-headers.toml"  # optional: request/response/reject headers
 | `host` | required: request `:authority` | required: requests must match, others get `reject_status` |
 | `config` | required: path to the fingerprint profile (`Http2Config`) | ignored (accepted for symmetry) |
 | `headers` | optional: path to the headers file (`HttpHeadersConfig`); omitted = no configured headers | optional: same file, used for `reject_status`, `[response]`, `[reject]` |
-| `mode` | required: `tunnel` or `unary` | required: only `tunnel` |
+| `mode` | required: `Tunnel` or `Unary` (case-sensitive) | required: only `Tunnel` (case-sensitive) |
 | `timeout` | seconds (`timeout = 5`) or preset name (`timeout = "h2"`); default 5 | same; default 5 |
 | scheme | always `https` | n/a |
 
@@ -133,7 +133,7 @@ type = "http2"
 path = "/tun"
 host = "example.com"
 method = "POST"
-mode = "tunnel"
+mode = "Tunnel"
 config = "./http2.toml"
 timeout = "h2"
 ```
@@ -391,10 +391,10 @@ content-type = "text/html; charset=utf-8"
 
 ## Streaming
 
-In `tunnel` mode bodies stream in both directions and are never buffered as a
+In `Tunnel` mode bodies stream in both directions and are never buffered as a
 whole. One tunnel is one HTTP/2 stream, and one HTTP/2 connection carries one
 tunnel from the outbound for now (multiplexing several tunnels over one
-connection is planned). In `unary` mode each message send is its own short-lived
+connection is planned). In `Unary` mode each message send is its own short-lived
 stream and each receive returns one whole queued response in order — see above.
 
 The outbound does not wait for the response headers before the first write.
@@ -440,8 +440,7 @@ fingerprint signal.
   no configured request headers, bare 404 rejections). The TLS layer needs its
   `http2` field only when `alps = true`; point it at the same fingerprint file
   as the `http2`/`xhttp2` layer's `config`.
-- `mode` is required on both sides: outbound accepts `tunnel`/`unary`,
-  inbound only `tunnel`.
+- `mode` is required on both sides and case-sensitive (it is deserialized by variant name): outbound accepts `Tunnel`/`Unary`, inbound only `Tunnel`; a missing or unknown value is rejected at config parse.
 - Unknown keys are rejected in both files: loading fails and the error names
   the key. This includes the former `end_stream_on_headers` key, which has to
   be removed from old profiles, and putting `headers_order`/`[http_headers]`

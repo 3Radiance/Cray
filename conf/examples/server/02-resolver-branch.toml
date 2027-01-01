@@ -24,7 +24,7 @@ type = "http2"
 path = "/tun"
 host = "domain.com"
 method = "POST"
-mode = "tunnel"
+mode = "Tunnel"
 
 # Protocol: unwrap the UUID header, target comes from it (ConnectRequest).
 [[chains.inbound.layers]]

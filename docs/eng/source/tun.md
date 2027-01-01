@@ -31,3 +31,4 @@ mtu = 1400
 
 - Routing the engine's own outbound traffic back into the TUN is the classic loop: outbound source sockets must be protected (`protect` on `tcp`/`udp`, or a `MarkProtect` protector) before connect. Setting up routes/firewall rules is the operator's job — the engine ships no routing.
 - On Android only `mode = "Fd"` works.
+- `mode` is case-sensitive (`Create` / `Fd`); an unknown value fails config parsing.

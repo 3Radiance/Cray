@@ -41,7 +41,7 @@ type = "http2"
 path = "/tun"
 host = "domain.com"
 method = "POST"
-mode = "tunnel"
+mode = "Tunnel"
 config = "conf/fingerprint/chrome/v153/http2.toml"
 
 # TLS to the tunnel endpoint with a browser fingerprint.
@@ -69,7 +69,7 @@ type = "http2"
 host = "dns.google"
 path = "/dns-query"
 method = "POST"
-mode = "unary"
+mode = "Unary"
 config = "conf/fingerprint/chrome/v153/http2.toml"
 headers = "conf/dns-headers.toml"
 

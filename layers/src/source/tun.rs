@@ -39,7 +39,7 @@ struct TunCfg {
     name: Option<String>,
     address: Option<IpAddr>,
     prefix: Option<u8>,
-    mode: String,
+    mode: Mode,
     mtu: Option<u16>,
 }
 
@@ -48,16 +48,14 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     if bcx.side == Side::Outbound {
         bail!("tun dont work with outbound");
     }
-    let mode = match cfg.mode.as_str() {
+    let mode = match cfg.mode {
         #[cfg(not(target_os = "android"))]
-        "Create" => Mode::Create,
-        "Fd" => Mode::Fd,
+        Mode::Create => Mode::Create,
+        Mode::Fd => Mode::Fd,
         #[cfg(target_os = "android")]
         m => bail!(
             "mode {m} is not available on Android (Create handwritten is not implemented yet)"
         ),
-        #[cfg(not(target_os = "android"))]
-        m => bail!("unknown mode: {m}"),
     };
 
     match mode {
@@ -90,6 +88,7 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     }
 }
 
+#[derive(Debug, Deserialize)]
 pub enum Mode {
     #[cfg(not(target_os = "android"))]
     Create,

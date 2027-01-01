@@ -255,7 +255,7 @@ type = "http2"
 host = "tls.peet.ws"
 path = "/api/all"
 method = "GET"
-mode = "unary"
+mode = "Unary"
 config = "{}"
 headers = "{}"
 "#,

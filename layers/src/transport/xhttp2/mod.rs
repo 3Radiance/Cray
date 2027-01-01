@@ -42,7 +42,7 @@ struct XH2Cfg {
     method: Option<String>,
     config: Option<String>,
     headers: Option<String>,
-    mode: Option<String>,
+    mode: Mode,
 }
 
 #[derive(Clone)]
@@ -56,7 +56,7 @@ pub struct XH2 {
     mode: Mode,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     StreamUP,
     PacketUP,
@@ -121,12 +121,7 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     let (Some(path), Some(host), Some(method)) = (cfg.path, cfg.host, cfg.method) else {
         bail!("XHTTP2 requires 'path', 'host' and 'method'");
     };
-    let mode = match cfg.mode.as_deref() {
-        Some("StreamUp") => Mode::StreamUP,
-        Some("PacketUp") => Mode::PacketUP,
-        Some(m) => bail!("unknown mode {m}"),
-        None => bail!("need mode"),
-    };
+    let mode = cfg.mode;
 
     let Some(fingerprint) = cfg.config else {
         bail!("XHTTP2 requires 'config' (fingerprint profile path)");

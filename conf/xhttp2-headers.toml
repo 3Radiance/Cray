@@ -4,7 +4,7 @@
 [http_headers]
 "x-session-id" = "$id"
 
-# PacketUp reliability (client side only; must match the server's reject_status).
+# PacketUP reliability (client side only; must match the server's reject_status).
 # Transient uplink POST failures (any non-200 except reject_status, transport
 # error, 3s ACK timeout) are retried with the same seq; backend rejects are not.
 # reject_status = 418
@@ -14,7 +14,7 @@
 # gc_interval_secs = 15  # session GC sweep interval, seconds (default 15)
 # gc_timeout_secs = 30   # idle timeout for GC expiry, seconds (default 30)
 
-# "$id" is required on both legs; "$seq" is required on the uplink in PacketUp mode.
+# "$id" is required on both legs; "$seq" is required on the uplink in PacketUP mode.
 # Do not put content-type = "application/grpc" on the downlink (GET).
 [uplink.http_headers]
 "x-session-id" = "$id"

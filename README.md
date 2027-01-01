@@ -95,8 +95,8 @@ Chain names, tags, role rules and engine internals are covered in the API guide:
 | `tun` | — (inbound only; building it outbound fails) | Creates a TUN device (`mode = "Create"`: needs `name`, `address`, `prefix`, `mtu`; not available on Android) or adopts an externally supplied fd (`mode = "Fd"`, taken once via `set_tun_fd`) and exposes it as a stream source. |
 | `http-proxy` | Proxy chaining: sends CONNECT to a fixed `addr` through the previous stream. | Accepts HTTP CONNECT or plain HTTP (absolute-form/origin-form, rewritten to origin-form) from the browser and extracts the destination address. |
 | `tls` | Outbound handshake: `sni` and a configurable fingerprint (`config` = TLS profile, `http2` = HTTP/2 fingerprint for ALPS). | Terminates TLS: picks the certificate by SNI (`certs`/`default`) and performs the handshake. |
-| `http2` | `mode = "tunnel"`: opens one streamed request and exposes a **virtual stream**. `mode = "unary"` (outbound only): exposes a `Datagram` endpoint (`STREAM_DGRAM`): one message = one request, one response = one message, read back in order (request/response protocols like DoH). Configured by two files: fingerprint (`config`) and headers (`headers`, optional). | Accepts HTTP/2 requests and passes each matching one onward as a separate virtual stream; everything else gets a configurable rejection (status, headers, HTML page) from the headers file. |
-| `xhttp2` | Splits a tunnel across upload (`POST`/`PUT`) and download (`GET`) requests and exposes one **virtual stream**. `mode`: `StreamUp` (one streamed `POST`) or `PacketUp` (one `POST` per chunk, ordered by a sequence number). Two files, both required: fingerprint (`config`) and headers/legs (`headers`). | Pairs the requests of a session by the configured session-ID header regardless of arrival order; in `PacketUp` also restores the packet order. |
+| `http2` | `mode = "Tunnel"`: opens one streamed request and exposes a **virtual stream**. `mode = "Unary"` (outbound only): exposes a `Datagram` endpoint (`STREAM_DGRAM`): one message = one request, one response = one message, read back in order (request/response protocols like DoH). Configured by two files: fingerprint (`config`) and headers (`headers`, optional). | Accepts HTTP/2 requests and passes each matching one onward as a separate virtual stream; everything else gets a configurable rejection (status, headers, HTML page) from the headers file. |
+| `xhttp2` | Splits a tunnel across upload (`POST`/`PUT`) and download (`GET`) requests and exposes one **virtual stream**. `mode`: `StreamUP` (one streamed `POST`) or `PacketUP` (one `POST` per chunk, ordered by a sequence number). Two files, both required: fingerprint (`config`) and headers/legs (`headers`). | Pairs the requests of a session by the configured session-ID header regardless of arrival order; in `PacketUP` also restores the packet order. |
 | `jitter` | Adds a random delay before every write; see [docs/eng/wrappers/jitter.md](docs/eng/wrappers/jitter.md). | Same, on writes of this side. |
 | `fragment` | Cuts every write into smaller pieces; see [docs/eng/wrappers/fragment.md](docs/eng/wrappers/fragment.md). | Same, on writes of this side. |
 | `pad` | Size equalization, a pure shaper (`stages`, no keys; see [docs/eng/wrappers/pad.md](docs/eng/wrappers/pad.md)). | Same. |
@@ -144,7 +144,7 @@ type = "http2"
 path = "/tun"
 host = "idk.com"
 method = "POST"
-mode = "tunnel"
+mode = "Tunnel"
 config = "./http2.toml"          # fingerprint only
 headers = "./http-headers.toml"  # request headers
 
@@ -188,7 +188,7 @@ type = "http2"
 path = "/tun"
 host = "idk.com"
 method = "POST"
-mode = "tunnel"
+mode = "Tunnel"
 
 [[chains.inbound.layers]]
 type = "uuid"
@@ -225,7 +225,7 @@ path = "/api/sync"
 method = "POST"
 config = "./http2.toml"             # fingerprint only
 headers = "./xhttp2-headers.toml"   # defines the session-ID and sequence headers
-mode = "PacketUp"          # or "StreamUp"
+mode = "PacketUP"          # or "StreamUP"
 
 [[chains.outbound.layers]]
 type = "tls"
@@ -253,7 +253,7 @@ path = "/api/sync"
 method = "POST"
 config = "./http2.toml"
 headers = "./xhttp2-headers.toml"
-mode = "PacketUp"          # must match the client
+mode = "PacketUP"          # must match the client
 
 [[chains.inbound.layers]]
 type = "uuid"
@@ -405,8 +405,8 @@ Tags (one per layer, plus core tags): `MAIN`, `CHAIN`, `BRANCH`, `DIALER`, `LAZY
 - Layers `tcp`, `unix`, `udp`, `tun`, `http-proxy`, `tls`, `http2`, `xhttp2`, `pipe` and `uuid`, the `jitter`, `fragment`, `pad` and `auth` wrappers, plus `dispatch` and `router` by tag, and the internal DNS (`resolver`/`forwarder`, see [docs/eng/dns.md](docs/eng/dns.md)).
 - Multiple `[[chains]]` with `dispatch`: `main` starts tagged chains by name. Tagged chains are classified automatically: full chain, leg (`InLeg`/`OutLeg`) when one-sided with protocols, branch when one-sided without protocols.
 - Building inbound and outbound chains from the config and validating ports/links and `Cx` requirements — stream and datagram worlds, cross-world single-stream/datagram links, and bounded maps (`BoundedMap`/`BoundedDashMap`: the DNS resolver map capped by `max_record` with GC, and the UDP listener's configurable `max_sessions` cap with drop-newcomer).
-- `http2`: a profiled HTTP/2 client with `tunnel` (one streamed request) and `unary` (one request per write, e.g. DoH) modes, and a server with configurable responses and rejections; fingerprint and headers are separate files; see [docs/eng/transport/http2.md](docs/eng/transport/http2.md).
-- `xhttp2`: upload and download split across separate HTTP/2 requests, correlated by a session-ID header of your choice. `StreamUp` streams the upload in one `POST`; `PacketUp` sends it as ordered `POST` packets restored by a per-session reorder buffer, and has been run through Cloudflare and nginx. Idle and never-paired sessions are expired by a background GC. See [docs/eng/transport/xhttp2.md](docs/eng/transport/xhttp2.md).
+- `http2`: a profiled HTTP/2 client with `Tunnel` (one streamed request) and `Unary` (one request per write, e.g. DoH) modes, and a server with configurable responses and rejections; fingerprint and headers are separate files; see [docs/eng/transport/http2.md](docs/eng/transport/http2.md).
+- `xhttp2`: upload and download split across separate HTTP/2 requests, correlated by a session-ID header of your choice. `StreamUP` streams the upload in one `POST`; `PacketUP` sends it as ordered `POST` packets restored by a per-session reorder buffer, and has been run through Cloudflare and nginx. Idle and never-paired sessions are expired by a background GC. See [docs/eng/transport/xhttp2.md](docs/eng/transport/xhttp2.md).
 - `auth`: per-frame HMAC-SHA256 authentication; see [docs/eng/wrappers/auth.md](docs/eng/wrappers/auth.md).
 - `uuid`: TCP command with UUID authentication.
 
@@ -419,7 +419,7 @@ Tags (one per layer, plus core tags): `MAIN`, `CHAIN`, `BRANCH`, `DIALER`, `LAZY
 > Compatible layers could technically be made, but there is hardly any point in them: a working chain would degenerate into a single rigid `uuid → tls → tcp` bundle on the Cray side and lose everything Cray exists for — the freedom to swap layers below and above a protocol, to add padding, auth, fragmentation, and other wrappers. There are many reasons, but the main one is the architecture.
 
 - `auth` v1 carries only the tag: no replay protection yet.
-- `xhttp2` `PacketUp`: out-of-order packets go into a bounded per-session reorder buffer (default cap 100 pending packets; past the cap the packet is rejected and the session dropped). The session/pairing tables deliberately have no count limit — the background GC (15 s sweep / 30 s idle) is what bounds them, and that is considered enough. Every write goes out as its own request immediately — write-through by design, no write buffering.
+- `xhttp2` `PacketUP`: out-of-order packets go into a bounded per-session reorder buffer (default cap 100 pending packets; past the cap the packet is rejected and the session dropped). The session/pairing tables deliberately have no count limit — the background GC (15 s sweep / 30 s idle) is what bounds them, and that is considered enough. Every write goes out as its own request immediately — write-through by design, no write buffering.
 - TLS and HTTP/2 presets in `conf/fingerprint/` are generated by a script and may contain mistakes. Only a few fields cannot be expressed and are left out (see [conf/fingerprint/README.md](conf/fingerprint/README.md)): the `TLS_AES_*_CCM*` ciphers (okhttp3_13), `pre_shared_key` (it needs a client session cache), and Firefox's `random_aes_hw_override` (a fork-btls API with no equivalent here; `aes_hw_override` itself is parsed but currently a no-op). Everything else — ML-DSA signature algorithms, `grease_sigalgs_enabled`, `psk_dhe_ke`, ECH GREASE — is supported.
 
 ### Later

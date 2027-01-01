@@ -258,7 +258,7 @@ type = "http2"
 host = "dns.google"
 path = "/dns-query"
 method = "POST"
-mode = "unary"
+mode = "Unary"
 config = "{}"
 headers = "{}"
 

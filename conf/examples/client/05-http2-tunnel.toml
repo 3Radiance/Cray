@@ -23,7 +23,7 @@ type = "http2"
 path = "/tun"
 host = "idk.com"
 method = "POST"
-mode = "tunnel"
+mode = "Tunnel"
 config = "conf/fingerprint/firefox/ff152/http2.toml"
 
 [[chains.outbound.layers]]

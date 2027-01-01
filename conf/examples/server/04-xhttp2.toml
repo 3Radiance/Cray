@@ -23,7 +23,7 @@ type = "xhttp2"
 path = "/tun"
 host = "domain.com"
 method = "POST"
-mode = "PacketUp"
+mode = "PacketUP"
 headers = "conf/xhttp2-headers.toml"
 
 [[chains.inbound.layers]]

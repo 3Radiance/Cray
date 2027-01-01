@@ -134,7 +134,7 @@ async fn packetup_spam_respects_max_sessions() {
     use cray_layers::transport::xhttp2::server::session_cache;
 
     let (fp, hdr) = write_two("packetup");
-    let server_layer = build_xhttp2(&fp, &hdr, "PacketUp", Side::Inbound);
+    let server_layer = build_xhttp2(&fp, &hdr, "PacketUP", Side::Inbound);
     let (client_wire, server_wire) = duplex(1 << 20);
     let _server = spawn_server(server_layer, server_wire);
     let mut sr = manual_h2_client(client_wire).await;
@@ -199,7 +199,7 @@ async fn streamup_pair_spam_respects_max_sessions() {
     use cray_layers::transport::xhttp2::server::pair_cache;
 
     let (fp, hdr) = write_two("streamup");
-    let server_layer = build_xhttp2(&fp, &hdr, "StreamUp", Side::Inbound);
+    let server_layer = build_xhttp2(&fp, &hdr, "StreamUP", Side::Inbound);
     let (client_wire, server_wire) = duplex(1 << 20);
     let _server = spawn_server(server_layer, server_wire);
     let mut sr = manual_h2_client(client_wire).await;

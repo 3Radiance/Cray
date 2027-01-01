@@ -63,7 +63,7 @@ fn build_xhttp2(
     hdr: &str,
     side: Side,
 ) -> anyhow::Result<Box<dyn Layer>> {
-    build_xhttp2_mode(host, path, method, fp, hdr, side, "StreamUp")
+    build_xhttp2_mode(host, path, method, fp, hdr, side, "StreamUP")
 }
 
 #[tokio::test]
@@ -113,7 +113,7 @@ async fn test_xhttp2_build_validation() {
 
     let no_method: toml::Table = r#"host = "example.com"
 path = "/test"
-mode = "StreamUp"
+mode = "StreamUP"
 config = "/tmp/fake"
 headers = "/tmp/fake-hdr""#
         .parse()
@@ -722,7 +722,7 @@ fn init_tracing() {
 use std::future::Future;
 use std::time::Duration;
 
-const PACKET_MODE: &str = "PacketUp";
+const PACKET_MODE: &str = "PacketUP";
 
 async fn within<F: Future>(what: &str, f: F) -> F::Output {
     tokio::time::timeout(Duration::from_secs(10), f)
@@ -1037,7 +1037,7 @@ async fn test_xhttp2_mode_validation() {
             p,
             h,
             Side::Inbound,
-            "StreamUp"
+            "StreamUP"
         )
         .is_ok()
     );
@@ -1049,7 +1049,7 @@ async fn test_xhttp2_mode_validation() {
             p,
             h,
             Side::Inbound,
-            "PacketUp"
+            "PacketUP"
         )
         .is_ok()
     );
@@ -1057,7 +1057,7 @@ async fn test_xhttp2_mode_validation() {
         build_xhttp2_mode("example.com", "/test", "POST", p, h, Side::Inbound, "nope").is_err()
     );
 
-    // PacketUp requires both $id and $seq on the uplink at build time.
+    // PacketUP requires both $id and $seq on the uplink at build time.
     for (tag, uplink_headers) in [
         (
             "mode-validation-no-seq",
@@ -1095,10 +1095,10 @@ headers_order = ["x-session-id", "user-agent"]
                 fp2.to_str().unwrap(),
                 hdr2.to_str().unwrap(),
                 Side::Inbound,
-                "PacketUp"
+                "PacketUP"
             )
             .is_err(),
-            "{tag}: PacketUp without both $id and $seq must fail the build"
+            "{tag}: PacketUP without both $id and $seq must fail the build"
         );
     }
 

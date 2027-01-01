@@ -43,9 +43,10 @@ struct H2Cfg {
     method: Option<String>,
     config: Option<String>,
     headers: Option<String>,
-    mode: String,
+    mode: Mode,
 }
 
+#[derive(Deserialize, Debug)]
 enum Mode {
     Unary,
     Tunnel,
@@ -84,16 +85,11 @@ pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
         .parse()
         .map_err(|e| anyhow!("http2: invalid method '{method}': {e}"))?;
     let mode = if bcx.side == Side::Outbound {
-        let mode = match cfg.mode.as_str() {
-            "unary" => Mode::Unary,
-            "tunnel" => Mode::Tunnel,
-            m => bail!("mode '{m}' dont support"),
-        };
-        mode
+        cfg.mode
     } else {
-        let mode = match cfg.mode.as_str() {
-            "tunnel" => Mode::Tunnel,
-            m => bail!("mode '{m}' dont support in inbound"),
+        let mode = match cfg.mode {
+            Mode::Tunnel => Mode::Tunnel,
+            m => bail!("mode '{:?}' dont support in inbound", m),
         };
         mode
     };
