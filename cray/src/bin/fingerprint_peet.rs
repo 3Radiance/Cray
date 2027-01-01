@@ -218,15 +218,13 @@ fn md5_hex(s: &str) -> String {
         .collect()
 }
 
-async fn capture(
-    dir: &Path,
+fn chain_toml(
+    tls: &Path,
+    http2: &Path,
+    headers: &Path,
+    tcp_addr: &str,
     http_connect: Option<&str>,
-) -> Result<(String, String, String, Vec<String>)> {
-    let tls = dir.join("tls.toml");
-    let http2 = dir.join("http2.toml");
-    let headers = dir.join("headers.toml");
-
-    let tcp_addr = http_connect.unwrap_or("tls.peet.ws:443");
+) -> Result<String> {
     let proxy_block = if http_connect.is_some() {
         r#"[[chains.outbound.layers]]
 type = "http-proxy"
@@ -237,7 +235,7 @@ addr = "tls.peet.ws:443"
     } else {
         String::new()
     };
-    let toml_text = format!(
+    Ok(format!(
         r#"[[chains]]
 name = "peet"
 
@@ -269,7 +267,19 @@ addr = "{}"
         toml_escape(http2.to_str().context("http2 path not utf-8")?),
         proxy_block,
         toml_escape(tcp_addr),
-    );
+    ))
+}
+
+async fn capture(
+    dir: &Path,
+    http_connect: Option<&str>,
+) -> Result<(String, String, String, Vec<String>)> {
+    let tls = dir.join("tls.toml");
+    let http2 = dir.join("http2.toml");
+    let headers = dir.join("headers.toml");
+
+    let tcp_addr = http_connect.unwrap_or("tls.peet.ws:443");
+    let toml_text = chain_toml(&tls, &http2, &headers, tcp_addr, http_connect)?;
 
     let cfg = AppConfig::parse(&toml_text).context("parse generated chain TOML")?;
     let chain = cfg
@@ -487,4 +497,37 @@ async fn run() -> Result<usize> {
         jobs.len()
     );
     Ok(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_chain_builds_branch() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../conf/fingerprint/chrome/v153");
+        let tls = root.join("tls.toml");
+        let http2 = root.join("http2.toml");
+        let headers = root.join("headers.toml");
+
+        let toml_text = chain_toml(&tls, &http2, &headers, "tls.peet.ws:443", None)
+            .expect("generate chain TOML");
+        let cfg = AppConfig::parse(&toml_text).expect("parse generated chain TOML");
+        let chain = cfg.chains.first().expect("peet chain");
+        let layers = &chain.outbound.as_ref().expect("outbound").layers;
+        assert_eq!(
+            layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+            ["http2", "tls", "tcp"]
+        );
+
+        let mut reg = Registry::new();
+        cray_layers::register(&mut reg);
+        Engine::build_branch(chain, &reg, |side| BuildCx {
+            side,
+            chains: Default::default(),
+            reg: reg.clone(),
+            input: cray_core::Port::Nothing,
+        })
+        .expect("generated peet branch must build");
+    }
 }
