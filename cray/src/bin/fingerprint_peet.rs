@@ -16,13 +16,15 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
-use cray_core::{AppConfig, BuildCx, Cx, Engine, Input, Registry, Side};
+use cray_core::{
+    AppConfig, AsyncDatagramReadExt, AsyncDatagramWriteExt, BuildCx, Cx, Engine, Input, Registry,
+    Side,
+};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -240,17 +242,6 @@ addr = "tls.peet.ws:443"
 name = "peet"
 
 [[chains.outbound.layers]]
-type = "tcp"
-addr = "{}"
-
-{}
-[[chains.outbound.layers]]
-type = "tls"
-sni = "tls.peet.ws"
-config = "{}"
-http2 = "{}"
-
-[[chains.outbound.layers]]
 type = "http2"
 host = "tls.peet.ws"
 path = "/api/all"
@@ -258,13 +249,26 @@ method = "GET"
 mode = "Unary"
 config = "{}"
 headers = "{}"
+
+[[chains.outbound.layers]]
+type = "tls"
+sni = "tls.peet.ws"
+config = "{}"
+http2 = "{}"
+
+{}
+
+[[chains.outbound.layers]]
+type = "tcp"
+addr = "{}"
+
 "#,
-        toml_escape(tcp_addr),
-        proxy_block,
-        toml_escape(tls.to_str().context("tls path not utf-8")?),
-        toml_escape(http2.to_str().context("http2 path not utf-8")?),
         toml_escape(http2.to_str().context("http2 path not utf-8")?),
         toml_escape(headers.to_str().context("headers path not utf-8")?),
+        toml_escape(tls.to_str().context("tls path not utf-8")?),
+        toml_escape(http2.to_str().context("http2 path not utf-8")?),
+        proxy_block,
+        toml_escape(tcp_addr),
     );
 
     let cfg = AppConfig::parse(&toml_text).context("parse generated chain TOML")?;
@@ -288,15 +292,18 @@ headers = "{}"
         .apply(&mut Cx::default(), Input::None)
         .await
         .context("branch apply (tcp->tls->http2 handshake)")?;
-    let mut stream = input.stream()?;
+    let mut datagram = input.datagram()?;
 
     // unary GET: any write triggers one end-stream request (body ignored).
-    stream.write_all(b"x").await.context("trigger unary GET")?;
+    datagram.send(b"x").await.context("trigger unary GET")?;
 
     // Unary glues multi-frame bodies into one chunk, so one read with a
     // generous buffer returns the whole JSON answer.
     let mut buf = vec![0u8; 1 << 20];
-    let n = stream.read(&mut buf).await.context("read peet response")?;
+    let n = datagram
+        .recv(&mut buf)
+        .await
+        .context("read peet response")?;
     if n == 0 {
         bail!("empty response from tls.peet.ws");
     }
