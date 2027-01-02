@@ -1,7 +1,20 @@
+use crate::{submit_docs, submit_layer};
 use anyhow::{Result, anyhow, bail};
 use cray_core::{BoxFuture, BuildCx, Cx, Input, Key, Layer, Output, Ports, Side, World, key};
 use std::cmp::max;
 use std::time::Duration;
+
+submit_layer!("freedom", build);
+submit_docs!(
+    "freedom",
+    "eng",
+    include_str!("../../../docs/eng/source/freedom.md")
+);
+submit_docs!(
+    "freedom",
+    "ru",
+    include_str!("../../../docs/ru/source/freedom.md")
+);
 
 pub fn build(params: &toml::Table, bcx: &BuildCx) -> Result<Box<dyn Layer>> {
     if bcx.side == Side::Inbound {
