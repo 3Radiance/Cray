@@ -528,6 +528,7 @@ def chrome_tls(variant, curves_list, sig, chrome9, trust_anchors=None):
         kw.append(("permute_extensions", True))
     if variant not in (1, 3):
         kw.append(("enable_ech_grease", True))
+        kw.append(("enable_ech", True))
     if variant in (5, 6, 7, 8, 9):
         n("chrome/edge/opera: wreq pre_shared_key=true не выразимо в cray TlsConfig")
     if chrome9:
@@ -611,7 +612,8 @@ def emit_opera():
           ("alps_use_new_codepoint", False),
           ("aes_hw_override", True),
           ("min_tls_version", "tls1.2"), ("max_tls_version", "tls1.3"),
-          ("permute_extensions", True), ("enable_ech_grease", True)]
+          ("permute_extensions", True), ("enable_ech_grease", True),
+          ("enable_ech", True)]
     n("opera: pre_shared_key=true (psk) — не выразимо в cray TlsConfig")
     order, setv, cwu, hprio, pseudo = chrome_h2(3)  # opera = push false, no conc
     for m in mods:
@@ -666,6 +668,7 @@ def firefox_tls(variant, cipher_n, curves_n, key_shares_n):
         kw.append(("cert_compression", ["zlib", "brotli", "zstd"]))
     if variant != 2:
         kw.append(("enable_ech_grease", True))
+        kw.append(("enable_ech", True))
     if variant in (4, 6):
         kw.append(("signed_certificate_timestamp", True))
     if variant in (1, 4, 5, 6):

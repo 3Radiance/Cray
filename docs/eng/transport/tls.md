@@ -504,12 +504,24 @@ extension out.
 
 ## ECH
 
-`enable_ech_grease = true` makes the connector emit ECH GREASE
-(`extensionEncryptedClientHello`, codepoint 65037) with a GREASE payload, on
-top of any `extensions_order` position you set for `encrypted_client_hello`.
-Real ECH (encrypted ClientHello with a public config fetched via DNS-over-HTTPS)
-is **not** implemented: `enable_ech` and `doh` are accepted by the parser but
-currently have no effect beyond ECH GREASE.
+* `enable_ech = true` — before the handshake the connector resolves the SNI
+  with `lookup_host(sni, true)` and requests an HTTPS resource record carrying
+  an ECH config. If the config is present it is passed to
+  `set_ech_config_list`, so the ClientHello uses real ECH (the inner hello is
+  encrypted, the outer SNI is the config's `public_name`).
+* If the lookup fails or the HTTPS record has no ECH config:
+  * `enable_ech_grease = true` — falls back to ECH GREASE;
+  * `enable_ech_grease` is `false`/unset — the error is returned (real-ECH-only
+    mode fails instead of silently sending no ECH).
+* `enable_ech_grease = true` alone (with `enable_ech` false/unset) sends only
+  ECH GREASE (`extensionEncryptedClientHello`, codepoint 65037) with a GREASE
+  payload, on top of any `extensions_order` position you set for
+  `encrypted_client_hello`.
+
+Real ECH requires a resolver layer (or system DNS fallback) that can return
+HTTPS records with ECH configs. Note that real ECH changes the wire
+fingerprint: the outer SNI becomes `public_name` and JA4/JA4_r are computed
+from the outer ClientHello.
 
 ## JA3 / JA4 notes
 

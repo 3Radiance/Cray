@@ -36,7 +36,6 @@ pub struct TlsConfig {
     #[serde(deserialize_with = "deserialize_lines", default)]
     pub delegated_credentials: Option<Vec<String>>,
     pub record_size_limit: Option<u16>,
-    pub doh: Option<Vec<String>>,
 }
 
 impl TlsConfig {

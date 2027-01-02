@@ -69,6 +69,7 @@ extensions_order = [
 ]
 status_request = true
 session_ticket = false
+psk_dhe_ke = false
 delegated_credentials = [
     "ecdsa_secp256r1_sha256",
     "ecdsa_secp384r1_sha384",
@@ -84,4 +85,4 @@ key_shares = [
     "P-256",
 ]
 enable_ech_grease = true
-psk_dhe_ke = false
+enable_ech = true

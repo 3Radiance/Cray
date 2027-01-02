@@ -408,12 +408,24 @@ ecdsa_sha1
 
 ## ECH
 
-`enable_ech_grease = true` заставляет коннектор отправлять ECH GREASE
-(`extensionEncryptedClientHello`, кодпоинт 65037) с GREASE-нагрузкой, поверх
-любой позиции `encrypted_client_hello` из `extensions_order`. Настоящий ECH
-(зашифрованный ClientHello с публичным конфигом, получаемым по DNS-over-HTTPS)
-**не реализован**: `enable_ech` и `doh` парсер принимает, но сейчас они не дают
-ничего, кроме ECH GREASE.
+* `enable_ech = true` — перед рукопожатием коннектор резолвит SNI через
+  `lookup_host(sni, true)` и запрашивает HTTPS-запись с ECH-конфигом. Если конфиг
+  есть, он передаётся в `set_ech_config_list`, и ClientHello использует
+  настоящий ECH (внутренний hello шифруется, внешний SNI — `public_name` из
+  конфига).
+* Если резолв упал или в HTTPS-записи нет ECH-конфига:
+  * `enable_ech_grease = true` — фолбэк на ECH GREASE;
+  * `enable_ech_grease` равен `false`/не задан — возвращается ошибка (режим
+    «только настоящий ECH» падает, а не молча шлёт ClientHello без ECH).
+* `enable_ech_grease = true` сам по себе (при `enable_ech` false/не задан)
+  отправляет только ECH GREASE (`extensionEncryptedClientHello`, кодпоинт 65037)
+  с GREASE-нагрузкой, поверх любой позиции `encrypted_client_hello` из
+  `extensions_order`.
+
+Для настоящего ECH нужен слой резолвера (или фолбэк на системный DNS), который
+умеет отдавать HTTPS-записи с ECH-конфигами. Учти, что настоящий ECH меняет
+отпечаток на проводе: внешний SNI становится `public_name`, а JA4/JA4_r
+считаются по внешнему ClientHello.
 
 ## Примечания по JA3 / JA4
 

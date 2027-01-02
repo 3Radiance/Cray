@@ -1,5 +1,5 @@
 use crate::fingerprint::tls::{
-    builder::{set_alpn_select_callback, set_alps, set_ech_grease, set_key_shares},
+    builder::{set_alpn_select_callback, set_alps, set_ech_with_fallback, set_key_shares},
     cert::CertPair,
 };
 use crate::profiles::{
@@ -127,7 +127,7 @@ where
     }
     let mut ssl = connect_cfg.into_ssl(sni)?;
     set_key_shares(&mut ssl, &config)?;
-    set_ech_grease(&mut ssl, &config)?;
+    set_ech_with_fallback(&mut ssl, &config, sni).await?;
     if config.alps == Some(true) {
         let http2_path = http2_path.ok_or_else(|| {
             anyhow::anyhow!("tls profile '{tls_path}' enables 'alps' but the layer has no 'http2'")

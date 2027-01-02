@@ -132,9 +132,16 @@ Everything else from the old "missing" list is now supported by the schema:
 `trust_anchors` (sorted/shuffled), ML-DSA sigalgs (`mldsa44/65/87` on
 Chrome 150+; btls is taken from git `0x676e67/btls` for this),
 `grease_sigalgs_enabled` (Chrome 152+), ECH GREASE (`enable_ech_grease`),
-`psk_dhe_ke`, explicit `initial_stream_id`, `priority_frames`, ALPS. Note
+`enable_ech` (real ECH with GREASE fallback), `psk_dhe_ke`, explicit
+`initial_stream_id`, `priority_frames`, ALPS. Note
 Safari really sends a duplicate `rsa_pss_rsae_sha384` sigalg — the generator
 preserves it on purpose; JA4 counts it twice.
+
+Chrome/Edge, Firefox and Opera profiles get both `enable_ech = true` and
+`enable_ech_grease = true`: like real browsers they use a real ECH config when
+DNS returns one and fall back to GREASE otherwise. wreq itself only exposes
+`enable_ech_grease`; `enable_ech` is added by `tools/gen.py`. Safari and OkHttp
+profiles leave ECH disabled (wreq does not configure it for them).
 
 ## Generation
 

@@ -1,3 +1,4 @@
+use crate::dns::lookup_host;
 use crate::fingerprint::tls::compression::{BrotliCompressor, ZlibCompressor, ZstdCompressor};
 use crate::profiles::get_tls;
 use crate::profiles::{Http2Config, TlsConfig};
@@ -173,6 +174,31 @@ pub fn set_ech_grease(ssl: &mut Ssl, tls: &TlsConfig) -> Result<()> {
     if let Some(ech) = tls.enable_ech_grease {
         ssl.set_enable_ech_grease(ech);
     }
+    Ok(())
+}
+
+pub async fn set_ech_with_fallback(ssl: &mut Ssl, tls: &TlsConfig, sni: &str) -> Result<()> {
+    if let Some(ech) = tls.enable_ech {
+        if ech {
+            let result = lookup_host(sni, true).await;
+            match result {
+                Ok((_, ech)) => {
+                    if let Some(ech) = ech {
+                        ssl.set_ech_config_list(&ech)?;
+                        return Ok(());
+                    }
+                }
+                Err(e) => {
+                    if let Some(grease) = tls.enable_ech_grease {
+                        if !grease {
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    set_ech_grease(ssl, tls)?;
     Ok(())
 }
 

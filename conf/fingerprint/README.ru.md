@@ -131,9 +131,16 @@ PRIORITY-фреймами (Firefox H2_2) всё равно проходят.
 `trust_anchors` (sorted/shuffled), ML-DSA sigalgs (`mldsa44/65/87` на
 Chrome 150+; btls для этого берётся из git `0x676e67/btls`),
 `grease_sigalgs_enabled` (Chrome 152+), ECH GREASE (`enable_ech_grease`),
-`psk_dhe_ke`, начальный `initial_stream_id`, `priority_frames`, ALPS.
+`enable_ech` (настоящий ECH с фолбэком на GREASE), `psk_dhe_ke`, начальный
+`initial_stream_id`, `priority_frames`, ALPS.
 Учтите: Safari на самом деле шлёт дубль sigalg `rsa_pss_rsae_sha384` —
 генератор его сохраняет сознательно; JA4 считает его дважды.
+
+Профили Chrome/Edge, Firefox и Opera получают и `enable_ech = true`, и
+`enable_ech_grease = true`: как настоящие браузеры, они используют реальный
+ECH-конфиг, если DNS его вернул, а иначе откатываются на GREASE. Сам wreq
+экспортирует только `enable_ech_grease`; `enable_ech` добавляет `tools/gen.py`.
+В профилях Safari и OkHttp ECH не включается (wreq его для них не настраивает).
 
 ## Генерация
 

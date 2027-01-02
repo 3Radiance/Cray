@@ -1,4 +1,4 @@
-mod handshake;
+pub mod handshake;
 
 use anyhow::{Result, anyhow};
 use cray_core::{

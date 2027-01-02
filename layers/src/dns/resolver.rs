@@ -253,6 +253,7 @@ pub fn start_resolver(interval_time: Duration, request_timeout: Duration, eng: A
                                         }
                                         other => other,
                                     };
+                                    log_tag!(debug, "DNS", "{:?} -> {:?}", req, new_slot);
                                     *slot = new_slot;
                                 }
                             }

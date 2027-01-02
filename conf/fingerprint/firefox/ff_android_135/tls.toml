@@ -67,6 +67,7 @@ extensions_order = [
 ]
 status_request = true
 session_ticket = true
+psk_dhe_ke = true
 delegated_credentials = [
     "ecdsa_secp256r1_sha256",
     "ecdsa_secp384r1_sha384",
@@ -87,3 +88,4 @@ cert_compression = [
     "zstd",
 ]
 enable_ech_grease = true
+enable_ech = true
